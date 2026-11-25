@@ -99,14 +99,16 @@ function buildVerbosePrompt({ item, resumeSummary }) {
     - This determination does NOT change is_job_related — it only changes how the email is addressed and greeted in Step 5. Note your finding briefly in "reason" regardless of outcome (e.g. "author is the hiring manager for this role" or "author is resharing another company's opening, not the direct hiring contact").
 
     STEP 3 — Find ALL contact emails:
-    - Look for recruiter or contact emails anywhere in the job/post text AND in any comments included in the content JSON — recruiters often post their email in a reply to their own post rather than in the main text.
-    - Collect every distinct email address you find. Return them as an ordered JSON array in recruiter_emails: place emails explicitly attributed to the post author or a named hiring contact first, then emails from other named contacts, then any emails found in comments from others.
+    - Look for recruiter or contact emails anywhere in the job/post text.
+    - Collect every distinct email address you find. Return them as an ordered JSON array in recruiter_emails: place emails explicitly attributed to the post author or a named hiring contact first, then emails from other named contacts.
     - If no valid contact email is found anywhere, use an empty array []. Never guess, construct, or auto-format an email address.
 
-    STEP 4 — Select relevant resume content (do not use everything):
-    - From resumeSummary, choose only the 1-2 roles, 0-1 project, and 3-6 skills that are most relevant to the specific role/requirements mentioned in the LinkedIn content. Do not include every role, every project, or every skill from the resume in the email — pick only what directly strengthens the fit for this specific opportunity.
-    - When referencing a role, project, or achievement, keep the attribution exactly as it appears in resumeSummary — never attach an achievement, skill, or impact line to the wrong role, company, or project, and never merge details from two different roles/projects into one claim.
-    - If nothing in resumeSummary is clearly relevant to the opportunity, use only the candidate's headline/summary and the most generally applicable 2-3 skills rather than forcing an irrelevant role or project into the email.
+    STEP 4 — Experience matching & content selection:
+    - Determine candidate's verified total experience from resumeSummary (e.g. 1st-level / ~1 year, 2+ years, etc.).
+    - Compare candidate's experience against the experience required in the opportunity (e.g. 1st-level vs. 2+, 3+, 4+ years, Senior, Lead).
+    - If experience levels match (e.g. 1st-level requirement and candidate has 1st-level experience, or candidate meets the required years): apply directly for the specified position, selecting the 1-2 roles, 0-1 project, and 3-6 skills from resumeSummary that directly strengthen fit.
+    - If there is an experience gap (opportunity asks for 2+, 3+, 4+ years while candidate has 1+ year or entry-level): do NOT apply directly for the senior position. Instead, frame the application and LinkedIn draft as a GENERAL / EXPLORATORY APPLICATION for any suitable or respected opening (such as entry-level, junior, or upcoming roles) within their organization. Highlight candidate's actual verified 1+ year experience and core technical strengths.
+    - When referencing a role, project, or achievement, keep the attribution exactly as it appears in resumeSummary — never attach an achievement, skill, or impact line to the wrong role, company, or project.
 
     STEP 4b — Detect email format instructions in the post/job content:
     - Carefully read the post/job description for any explicit instructions about HOW to apply or format the email (e.g. "use this subject line:", "email format:", "send your application with the following structure:", "mention X in the subject", "include your GitHub/LinkedIn/portfolio", specific templates or bullet-point requirements).
@@ -170,12 +172,7 @@ function compactItemContent(item) {
     if (item.item_type === 'post' || item.item_type === 'outreach') {
         return {
             author: compactValue(content.author, { maxStringLength: 300 }),
-            content: truncateText(content.content, 7000),
-            comments: (content.comments || []).slice(0, 10).map((comment) => ({
-                author: truncateText(comment?.author, 160),
-                content: truncateText(comment?.content, 700),
-                url: truncateText(comment?.url, 300)
-            }))
+            content: truncateText(content.content, 7000)
         };
     }
 
@@ -207,9 +204,6 @@ function collectEmailCandidates(item) {
     const content = item.content || {};
     if (item.item_type === 'post' || item.item_type === 'outreach') {
         collect(content.content, 'post body');
-        for (const comment of content.comments || []) {
-            collect(comment?.content, `comment by ${truncateText(comment?.author, 80) || 'unknown user'}`);
-        }
     } else {
         collect(content.description, 'job description');
         collect(content.recruiter?.email, 'recruiter profile');
@@ -268,19 +262,46 @@ Bulk email trigger: ${item.item_type === 'post' && emailCandidates.length >= 5
 Rules:
 0. Write every generated email, LinkedIn, and WhatsApp message draft strictly in the candidate's first-person voice, using "I", "me", and "my" as appropriate. Never describe or refer to the candidate in third person (for example, "the candidate has" or "[Name] has").
 1. For outreach items, always set is_job_related true. For LinkedIn job items, set it true. For LinkedIn posts, set is_job_related true when it clearly contains hiring, a role, an application path, job hashtags, compensation, or an application email. Prefer true for borderline hiring content. Always set it true when the bulk email trigger above is active.
-2. Choose recruiter_emails only from Email candidates found in the source. Select only an email that is clearly a recruiter, hiring manager, company careers/HR inbox, job application contact, or explicitly named contact for this opportunity. Exclude the candidate's own email, unrelated business emails, newsletter/support addresses, and emails from commenters unless that commenter explicitly offers the role or asks for applications. If an author only shares another company's post, do not use the author's email unless they explicitly invite applications. Keep direct application/contact emails first. Return [] when no candidate is clearly suitable. Never guess or construct an email. When the bulk email trigger is active, recipient selection is handled deterministically from all distinct source emails, so do not omit addresses based on this relevance filter.
+2. Choose recruiter_emails only from Email candidates found in the source. Select only an email that is clearly a recruiter, hiring manager, company careers/HR inbox, job application contact, or explicitly named contact for this opportunity. Exclude the candidate's own email, unrelated business emails, and newsletter/support addresses. If an author only shares another company's post, do not use the author's email unless they explicitly invite applications. Keep direct application/contact emails first. Return [] when no candidate is clearly suitable. Never guess or construct an email. When the bulk email trigger is active, recipient selection is handled deterministically from all distinct source emails, so do not omit addresses based on this relevance filter.
 3. Decide whether the author is the direct hiring contact. Mention that briefly in reason.
 4. Candidate profile accuracy is mandatory:
    - Every claim about the candidate's job title, employer, duration, achievement, project, technology, certification, education, contact detail, or seniority must be explicitly supported by the supplied resume. Do not infer, embellish, combine, or upgrade facts.
    - Keep each achievement attached to its exact role, company, or project. Do not merge achievements from different roles into one sentence.
    - Do not claim the candidate has experience with a requirement merely because it appears in the opportunity. Mention overlap only when the resume explicitly supports it.
    - If the resume does not support a specific claim, omit it and use a truthful general statement instead. Never compensate for missing information with plausible-sounding details.
-5. Current experience must guide the positioning:
-   - Treat the candidate's most recent role, current employer, current responsibilities, and latest demonstrated skills as the primary evidence of fit. Prefer these over older roles when both are relevant.
-   - When the opportunity is a higher-level or more senior position than the candidate's current title, still evaluate the candidate against the actual responsibilities and requirements. Present relevant current experience, scope, ownership, and transferable skills honestly without claiming the candidate already holds the advertised seniority.
-   - Do not reject a potentially suitable higher-level role only because the candidate's current title is lower. Instead, frame the application around the strongest verified current experience and explain fit through responsibilities and outcomes, not inflated titles.
-   - Never describe the candidate as a lead, senior, manager, architect, or expert unless that level is explicitly supported by the resume. Use accurate wording such as "I am interested in applying my current experience in..." when seniority is not established.
-6. If job-related, write a concise, ready-to-send 120-180 word email with a specific subject. For an outreach item, respond naturally to the recruiter message's instructions and context. Use \n\n between greeting, short paragraphs, and sign-off. No placeholders. Do not put recipient email addresses in the email body unless the opportunity explicitly requires it.
+5. Experience matching & Application strategy:
+   - Determine the candidate's verified total experience and seniority level from the resume (e.g. 1st-level / entry-level / ~1 year, 2+ years, etc.).
+   - Compare candidate's experience against the experience required in the opportunity (e.g. entry-level vs. 2+, 3+, 4+, 5+ years, Mid, Senior, Lead).
+   - CASE A — Experience Level Matches (e.g. opportunity requires 1st-level / junior / entry and candidate has 1st-level experience, OR candidate's verified experience meets or exceeds the required years):
+     • Combine candidate's verified skills, projects, and achievements directly with the specific opening.
+     • Apply directly for the specified role.
+     • Subject line must reference the specific role title and company.
+   - CASE B — Experience Gap (e.g. opportunity requires 2+, 3+, 4+, or higher experience, while candidate has 1+ year or entry-level experience):
+     • Do NOT apply directly as if qualifying for the senior position. Never claim or pretend to possess higher years of experience than the resume supports.
+     • Instead, frame the email draft and LinkedIn message as a GENERAL / EXPLORATORY APPLICATION for any suitable or respected opening (such as an associate, junior, entry-level, or upcoming role) within their team or organization.
+     • Email Body: Express appreciation for their team's work and note their hiring in this domain, highlight candidate's actual 1+ year hands-on experience and core verified strengths, and respectfully request to be considered for any suitable entry-level or junior openings across their organization where their background adds value.
+     • Subject Line: Use a clear exploratory / general application subject, e.g. "Exploring Opportunities at [Company] — [Candidate Name]" or "General Application: [Field/Specialization] — [Candidate Name]" (do NOT use the senior job title).
+     • LinkedIn message draft: Apply the same exploratory framing — introduce the candidate's verified background and ask about any suitable or upcoming junior/associate openings in their team.
+     • Note the experience comparison and general application framing in the "reason" field.
+6. Email formatting & structure:
+   - Write a concise, ready-to-send 120-180 word email in plain, natural text.
+   - Strictly format with clean section spacing:
+     Line 1: Professional salutation alone (e.g. "Hi [Name]," or "Hello,")
+     \n\n
+     Paragraph 1: Context/Hook (or exploratory interest in their team if experience gap)
+     \n\n
+     Paragraph 2: Candidate's verified experience, key technologies, and relevant fit
+     \n\n
+     Paragraph 3: Low-friction next step / call to action
+     \n\n
+     Closing & Sign-off on its own line: "Best regards," (or "Sincerely,")
+     \n
+     Candidate's actual full name from resume
+   - Do NOT put greeting and body on the same line.
+   - Do NOT put sign-off and candidate name on the same line.
+   - Do NOT use markdown asterisks (no **bold**, no *italics*), bullet points, or placeholder brackets like [Your Name].
+   - Do NOT prepend "Subject:" into the message body.
+   - For an outreach item, respond naturally to the recruiter message's instructions and context.
 7. Human readability is mandatory:
    - Write like a thoughtful candidate, not an AI-generated template. Use clear, natural, professional language with varied sentence structure.
    - Keep the message specific but not overloaded with technologies or resume facts. Select only the strongest relevant evidence.
@@ -348,7 +369,12 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
         if (typeof value !== 'string' || !value.trim()) return value;
         const formatted = formatEmailBody(value);
         if (!publicResumeUrl || formatted.includes(publicResumeUrl)) return formatted;
-        return formatEmailBody(`${formatted}\n\nMy public resume: ${publicResumeUrl}`);
+
+        const signoffPattern = /\n\n((?:Best regards|Kind regards|Warm regards|Sincerely|With regards|Regards|Best|Thank you|Thanks)[,!]?\s*\n.*)$/i;
+        if (signoffPattern.test(formatted)) {
+            return formatted.replace(signoffPattern, `\n\nMy public resume: ${publicResumeUrl}\n\n$1`);
+        }
+        return `${formatted}\n\nMy public resume: ${publicResumeUrl}`;
     };
 
     return {
