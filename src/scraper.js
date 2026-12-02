@@ -205,11 +205,218 @@ function getLinkedInAccessError(diagnostics) {
     return null;
 }
 
+function parseJsonLdPost(jsonLdTexts = []) {
+    for (const raw of jsonLdTexts) {
+        if (!raw) continue;
+        try {
+            const parsed = JSON.parse(raw);
+            const entries = Array.isArray(parsed)
+                ? parsed
+                : Array.isArray(parsed?.['@graph'])
+                    ? parsed['@graph']
+                    : [parsed];
+            const posting = entries.find((entry) => entry?.['@type'] === 'SocialMediaPosting');
+            if (!posting) continue;
+
+            const likesStat = Array.isArray(posting.interactionStatistic)
+                ? posting.interactionStatistic.find((stat) => /LikeAction/i.test(stat?.interactionType || ''))
+                : posting.interactionStatistic;
+
+            const comments = Array.isArray(posting.comment)
+                ? posting.comment
+                    .map((comment) => ({
+                        author: comment?.author?.name?.trim() || null,
+                        content: comment?.text?.trim() || null,
+                        url: comment?.author?.url?.split('?')[0] || null
+                    }))
+                    .filter((comment) => comment.author || comment.content)
+                : [];
+
+            return {
+                author: {
+                    icon: posting.author?.image?.url || posting.author?.image?.contentUrl || null,
+                    name: posting.author?.name?.trim() || null,
+                    href: posting.author?.url?.split('?')[0] || null
+                },
+                content: typeof posting.articleBody === 'string' && posting.articleBody.trim()
+                    ? posting.articleBody.trim()
+                    : null,
+                totalLikes: likesStat?.userInteractionCount != null
+                    ? String(likesStat.userInteractionCount)
+                    : null,
+                comments
+            };
+        } catch {
+            // Ignore malformed JSON-LD blocks
+        }
+    }
+    return null;
+}
+
+function escapeRegExp(value) {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractAuthorNameFromText(text, meta = {}) {
+    const normalized = String(text || '').replace(/\s+/g, ' ').trim();
+    const postHeadingMatch = normalized.match(/([^•|]{2,120}?)[’']s Post\b/i);
+    if (postHeadingMatch) {
+        const candidate = postHeadingMatch[1]
+            .replace(/^.*(?:Join now|Sign in|Skip to footer)\s*/i, '')
+            .trim();
+        if (candidate && candidate.length <= 80 && !/linkedin|notifications/i.test(candidate)) {
+            return candidate;
+        }
+    }
+
+    const ogTitle = String(meta.ogTitle || '').trim();
+    if (ogTitle.includes('|')) {
+        const trailing = ogTitle.split('|').pop().trim();
+        if (trailing && !/^linkedin$/i.test(trailing)) {
+            return trailing;
+        }
+    }
+
+    return null;
+}
+
+function extractPostContentFromText(text, authorName) {
+    const raw = String(text || '').replace(/\r\n?/g, '\n').trim();
+    if (!raw) return null;
+
+    let body = raw;
+    const feedPostMatch = body.match(/\bFeed post\b/i);
+    if (feedPostMatch && feedPostMatch.index !== undefined) {
+        body = body.slice(feedPostMatch.index + feedPostMatch[0].length).trim();
+    } else if (authorName) {
+        const headingRegex = new RegExp(`${escapeRegExp(authorName)}[’']s Post\\b`, 'i');
+        const headingMatch = body.match(headingRegex);
+        if (headingMatch && headingMatch.index !== undefined) {
+            body = body.slice(headingMatch.index + headingMatch[0].length).trim();
+        }
+    }
+
+    if (authorName) {
+        const leadingAuthor = new RegExp(`^${escapeRegExp(authorName)}\\s*`, 'i');
+        body = body.replace(leadingAuthor, '').trim();
+    }
+
+    // Strip leading relative timestamp / edit marker (e.g. "3w •", "2d • Edited •")
+    body = body
+        .replace(/^(?:\d+\s*(?:yr|yrs|mo|mos|w|d|h|m|s)|Just now)\s*(?:•\s*(?:Edited\s*•?)?)?/i, '')
+        .replace(/^•\s*/, '')
+        .trim();
+
+    let cutAtReactions = false;
+    const endPatterns = [
+        { regex: /\b\d[\d,]*\s+reactions?\b/i, isReactions: true },
+        { regex: /\bAdd a comment\.\.\./i, isReactions: false },
+        { regex: /\bSee more comments\b/i, isReactions: false },
+        { regex: /\bTo view or add a comment,\s*sign in\b/i, isReactions: false }
+    ];
+
+    let earliestIndex = -1;
+    for (const pattern of endPatterns) {
+        const match = body.match(pattern.regex);
+        if (match && match.index !== undefined && (earliestIndex === -1 || match.index < earliestIndex)) {
+            earliestIndex = match.index;
+            cutAtReactions = pattern.isReactions;
+        }
+    }
+
+    if (earliestIndex !== -1) {
+        body = body.slice(0, earliestIndex).trim();
+        if (cutAtReactions) {
+            // Remove trailing reaction/comment/repost counter numbers before "N reactions"
+            body = body.replace(/(?:^|\s)\d{1,5}(?:,\d{3})*(?:\s+\d{1,5}(?:,\d{3})*){0,3}\s*$/, '').trim();
+        }
+    }
+
+    return body || null;
+}
+
+function normalizeScrapedPost(snapshot) {
+    const classic = snapshot?.classic || {};
+    const meta = snapshot?.meta || {};
+    const ld = parseJsonLdPost(snapshot?.jsonLdTexts);
+    const sourceText = snapshot?.mainText || snapshot?.bodyText || '';
+
+    const mainAuthorLink = (snapshot?.mainLinks || []).find((link) =>
+        /linkedin\.com\/(?:in|company)\//i.test(link?.href || '')
+        && link?.content
+        && !/^(view profile|follow|sign in|join now)$/i.test(link.content.trim())
+    );
+
+    const authorName = classic.author?.name
+        || ld?.author?.name
+        || extractAuthorNameFromText(sourceText, meta)
+        || mainAuthorLink?.content?.trim()
+        || null;
+
+    const authorHref = classic.author?.href
+        || ld?.author?.href
+        || mainAuthorLink?.href?.split('?')[0]
+        || null;
+
+    const authorIcon = classic.author?.icon
+        || ld?.author?.icon
+        || null;
+
+    const slicedContent = extractPostContentFromText(sourceText, authorName);
+    const metaDescription = String(meta.ogDescription || meta.description || '').trim() || null;
+
+    let content = classic.content || ld?.content || null;
+    if (!content) {
+        if (metaDescription && !/[…]$|\.\.\.$/.test(metaDescription)) {
+            content = metaDescription;
+        } else {
+            content = slicedContent || metaDescription;
+        }
+    }
+
+    const reactionsMatch = sourceText.match(/\b(\d[\d,]*)\s+reactions?\b/i);
+    const totalLikes = classic.totalLikes
+        || ld?.totalLikes
+        || (reactionsMatch ? reactionsMatch[1] : null);
+
+    const comments = (classic.comments && classic.comments.length > 0)
+        ? classic.comments
+        : (ld?.comments || []);
+
+    const mentions = (classic.mentions && classic.mentions.length > 0)
+        ? classic.mentions
+        : (snapshot?.mainLinks || [])
+            .filter((link) =>
+                link?.href
+                && link?.content
+                && !link.content.includes('lnkd.in')
+                && /\/redir\/redirect/i.test(link.href)
+            )
+            .map((link) => ({
+                url: link.href.split('?')[0],
+                content: link.content.trim()
+            }));
+
+    return {
+        author: {
+            icon: authorIcon,
+            name: authorName,
+            href: authorHref
+        },
+        content,
+        totalLikes,
+        mentions,
+        comments
+    };
+}
+
 async function scrapeWithPage({
     label,
     url,
     waitForSelector,
-    evaluate
+    waitForReady,
+    evaluate,
+    transformResult
 }) {
     const activeBrowser = await getBrowser();
     const page = await activeBrowser.newPage();
@@ -233,14 +440,49 @@ async function scrapeWithPage({
             timeout: NAVIGATION_TIMEOUT_MS
         });
 
-        logger.info(`Waiting for selector: ${waitForSelector}`, { label });
-        await page.waitForSelector(waitForSelector, {
-            timeout: SELECTOR_TIMEOUT_MS
-        });
+        const initialUrl = page.url().toLowerCase();
+        const initialStatus = navigationResponse?.status?.() ?? null;
+        if (
+            initialStatus === 403
+            || initialStatus === 404
+            || initialStatus === 429
+            || initialUrl.includes('/login')
+            || initialUrl.includes('/authwall')
+            || initialUrl.includes('/checkpoint')
+        ) {
+            const diagnostics = await getPageDiagnostics(page, navigationResponse);
+            const accessError = getLinkedInAccessError(diagnostics);
+            if (accessError) {
+                throw new Error(accessError);
+            }
+        }
 
+        if (typeof waitForReady === 'function') {
+            logger.info(`Waiting for page content to be ready`, { label });
+            await waitForReady(page);
+        } else {
+            logger.info(`Waiting for selector: ${waitForSelector}`, { label });
+            await page.waitForSelector(waitForSelector, {
+                timeout: SELECTOR_TIMEOUT_MS
+            });
+        }
 
         logger.info("Evaluating scraping functions on page content", { label });
-        return await page.evaluate(evaluate);
+        const rawResult = await page.evaluate(evaluate);
+        const result = typeof transformResult === 'function'
+            ? transformResult(rawResult)
+            : rawResult;
+
+        if (!result || (label === 'LinkedIn post' && !result.content)) {
+            const diagnostics = await getPageDiagnostics(page, navigationResponse);
+            const accessError = getLinkedInAccessError(diagnostics);
+            if (accessError) {
+                throw new Error(accessError);
+            }
+            throw new Error(`Could not extract ${label.toLowerCase()} content from page.`);
+        }
+
+        return result;
     } catch (error) {
         const diagnostics = await getPageDiagnostics(page, navigationResponse);
         const accessError = getLinkedInAccessError(diagnostics);
@@ -298,10 +540,44 @@ async function scrapeLinkedInPost(postUrl) {
     return scrapeWithPage({
         label: "LinkedIn post",
         url: postUrl,
-        // Public post pages now use an article card. The old selector expected
-        // a container-lined element directly below a section, which LinkedIn no
-        // longer renders.
-        waitForSelector: "article.main-feed-activity-card, [data-test-id='main-feed-activity-card__commentary']",
+        waitForReady: async (page) => {
+            await page.waitForFunction(() => {
+                const href = window.location.href.toLowerCase();
+                if (href.includes('/login') || href.includes('/authwall') || href.includes('/checkpoint')) {
+                    return true;
+                }
+
+                if (document.querySelector("article.main-feed-activity-card, [data-test-id='main-feed-activity-card__commentary'], .attributed-text-segment-list__content, [data-testid*='commentary'], [data-view-name*='commentary']")) {
+                    return true;
+                }
+
+                const ldScripts = document.querySelectorAll("script[type='application/ld+json']");
+                for (const script of ldScripts) {
+                    if (/SocialMediaPosting/i.test(script.textContent || '')) {
+                        return true;
+                    }
+                }
+
+                const mainText = (document.querySelector('main, [role="main"]')?.innerText || '').trim();
+                if (mainText.length > 80 && /feed post|reactions?|add a comment|’s post|'s post/i.test(mainText)) {
+                    return true;
+                }
+
+                const bodyText = (document.body?.innerText || '').trim();
+                if (bodyText.length > 120 && /feed post|reactions?|add a comment|’s post|'s post|captcha|security verification|verify you are human|this post is unavailable|content is not available|page not found/i.test(bodyText)) {
+                    return true;
+                }
+
+                const ogDesc = document.querySelector("meta[property='og:description']")?.getAttribute('content')?.trim()
+                    || document.querySelector("meta[name='description']")?.getAttribute('content')?.trim()
+                    || '';
+                if (document.readyState !== 'loading' && ogDesc.length > 20 && bodyText.length > 80) {
+                    return true;
+                }
+
+                return false;
+            }, { timeout: SELECTOR_TIMEOUT_MS });
+        },
         evaluate: () => {
             const $ = (selector, parent = document) => parent.querySelector(selector);
             const $$ = (selector, parent = document) => [...parent.querySelectorAll(selector)];
@@ -311,29 +587,46 @@ async function scrapeLinkedInPost(postUrl) {
             const card = $("article.main-feed-activity-card")
                 ?? $("[data-test-id='main-feed-activity-card__commentary']")?.closest("article")
                 ?? document;
-            const commentarySelector = "[data-test-id='main-feed-activity-card__commentary'], .attributed-text-segment-list__content";
+            const commentarySelector = "[data-test-id='main-feed-activity-card__commentary'], .attributed-text-segment-list__content, [data-testid*='commentary'], [data-view-name*='commentary']";
+            const mainRoot = $("main, [role='main']") ?? document.body;
 
             return {
-                author: {
-                    icon: src("[data-test-id='main-feed-activity-card__entity-lockup'] img", card),
-                    name: text("[data-tracking-control-name='public_post_feed-actor-name']", card),
-                    href: href("[data-tracking-control-name='public_post_feed-actor-name']", card)?.split("?")[0]
-                },
-                content: text(commentarySelector, card),
-                totalLikes: text("[data-test-id='social-actions__reaction-count']", card),
-                mentions: $$(`${commentarySelector} a`, card)
-                    .map(anchor => ({
-                        url: anchor.href?.split("?")[0],
-                        content: anchor.innerText.trim()
+                classic: {
+                    author: {
+                        icon: src("[data-test-id='main-feed-activity-card__entity-lockup'] img", card),
+                        name: text("[data-tracking-control-name='public_post_feed-actor-name']", card),
+                        href: href("[data-tracking-control-name='public_post_feed-actor-name']", card)?.split("?")[0]
+                    },
+                    content: text(commentarySelector, card),
+                    totalLikes: text("[data-test-id='social-actions__reaction-count']", card),
+                    mentions: $$(`${commentarySelector} a`, card)
+                        .map(anchor => ({
+                            url: anchor.href?.split("?")[0],
+                            content: anchor.innerText.trim()
+                        }))
+                        .filter(mention => !mention.content?.includes("lnkd.in")),
+                    comments: $$("section.comment, .comment").map(comment => ({
+                        author: text("[data-tracking-control-name='public_post_comment_actor-name']", comment),
+                        content: text("p", comment),
+                        url: href(".comment__header > a", comment)?.split("?")[0] ?? null
                     }))
-                    .filter(mention => !mention.content?.includes("lnkd.in")),
-                comments: $$("section.comment, .comment").map(comment => ({
-                    author: text("[data-tracking-control-name='public_post_comment_actor-name']", comment),
-                    content: text("p", comment),
-                    url: href(".comment__header > a", comment)?.split("?")[0] ?? null
+                },
+                jsonLdTexts: $$("script[type='application/ld+json']").map(script => script.textContent || ''),
+                meta: {
+                    ogDescription: $("meta[property='og:description']")?.getAttribute('content') ?? null,
+                    description: $("meta[name='description']")?.getAttribute('content') ?? null,
+                    ogTitle: $("meta[property='og:title']")?.getAttribute('content') ?? null,
+                    title: document.title ?? null
+                },
+                mainText: mainRoot?.innerText ?? '',
+                bodyText: document.body?.innerText ?? '',
+                mainLinks: $$("a[href]", mainRoot).slice(0, 60).map(anchor => ({
+                    href: anchor.href,
+                    content: anchor.innerText.trim()
                 }))
             };
-        }
+        },
+        transformResult: normalizeScrapedPost
     });
 }
 
@@ -412,4 +705,9 @@ async function resolveLinkedInShortUrl(shortUrl) {
     }
 }
 
-module.exports = { resolveLinkedInShortUrl, scrapeLinkedInPost, scrapeLinkedInJob };
+module.exports = {
+    normalizeScrapedPost,
+    resolveLinkedInShortUrl,
+    scrapeLinkedInPost,
+    scrapeLinkedInJob
+};
