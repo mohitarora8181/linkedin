@@ -3,6 +3,7 @@ const adminRoutes = require('./routes/admin.routes');
 const healthRoutes = require('./routes/health.routes');
 const itemRoutes = require('./routes/item.routes');
 const profileRoutes = require('./routes/profile.routes');
+const aiConfigRoutes = require('./routes/ai-config.routes');
 const authRoutes = require('./routes/auth.routes');
 const bulkEmailRoutes = require('./routes/bulk-email.routes');
 const { errorHandler } = require('./middleware/error-handler');
@@ -39,6 +40,7 @@ app.use(authRoutes);
 app.use(adminRoutes);
 app.use(itemRoutes);
 app.use(profileRoutes);
+app.use(aiConfigRoutes);
 app.use(bulkEmailRoutes);
 
 app.use(errorHandler);

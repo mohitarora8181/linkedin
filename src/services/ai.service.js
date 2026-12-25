@@ -1,12 +1,13 @@
-const { groqApiKey, groqModel } = require('../config/env');
 const { getDatabase } = require('../config/database');
 const { mapItem, mapProfile, serializeJson } = require('../utils/database');
-const { HttpError } = require('../utils/http-error');
 const logger = require('../utils/logger');
 const { formatEmailBody } = require('../utils/email-format');
 const { queueAutoEmailForItem } = require('./gmail.service');
 const { createBulkEmailBatchFromDraft } = require('./bulk-email.service');
 const { getPublicResumeUrl } = require('./profile.service');
+const { resolveAiConfigForUser } = require('./ai-config.service');
+const { generateAiCompletionWithUsage } = require('./ai-provider.service');
+const { recordAiUsage } = require('./ai-usage.service');
 
 const MAX_EMAIL_CANDIDATES_FOR_PROMPT = 100;
 
@@ -316,48 +317,54 @@ Return exactly this JSON shape:
 }
 
 async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
-    if (!groqApiKey) {
-        throw new HttpError(500, 'Groq API key is not configured.');
-    }
-
+    const aiConfig = await resolveAiConfigForUser({ userId: item.user_id });
     const emailCandidates = collectEmailCandidates(item);
     const prompt = buildPrompt({ item, resumeSummary, emailCandidates, publicResumeUrl });
-    logger.info(`Sending request to Groq API for item ${item.id}`, { model: groqModel, promptCharacters: prompt.length, emailCandidates: emailCandidates.length });
-    const requestBody = {
-        model: groqModel,
-        max_completion_tokens: 900,
-        reasoning_effort: 'low',
-        reasoning_format: 'hidden',
-        temperature: 0.1,
-        messages: [{ role: 'user', content: prompt }]
-    };
+    logger.info(`Sending AI draft request for item ${item.id}`, {
+        source: aiConfig.source,
+        provider: aiConfig.provider,
+        model: aiConfig.model,
+        configId: aiConfig.configId,
+        promptCharacters: prompt.length,
+        emailCandidates: emailCandidates.length
+    });
 
-    async function send(body) {
-        const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${groqApiKey}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(body)
+    let completion;
+    try {
+        completion = await generateAiCompletionWithUsage({
+            config: aiConfig,
+            prompt,
+            maxTokens: 900,
+            reasoningEffort: 'low',
+            reasoningFormat: 'hidden',
+            temperature: 0.1
         });
-        return { response, payload: await response.json().catch(() => null) };
-    }
-
-    const { response, payload } = await send(requestBody);
-
-    if (!response.ok) {
+    } catch (error) {
         logger.error(
-            `Groq mail generation failed for item ${item.id}`,
-            new Error(payload?.error?.message || 'Groq mail generation failed.'),
-            { failedGeneration: payload?.error?.failed_generation }
+            `AI mail generation failed for item ${item.id}`,
+            error,
+            {
+                source: aiConfig.source,
+                provider: aiConfig.provider,
+                model: aiConfig.model,
+                configId: aiConfig.configId
+            }
         );
-        throw new HttpError(502, payload?.error?.message || 'Groq mail generation failed.', {
-            failedGeneration: payload?.error?.failed_generation
-        });
+        throw error;
     }
 
-    const result = parseJsonFromText(payload?.choices?.[0]?.message?.content);
+    await recordAiUsage({
+        userId: item.user_id,
+        itemId: item.id,
+        configId: aiConfig.configId,
+        source: aiConfig.source,
+        provider: aiConfig.provider,
+        model: aiConfig.model,
+        operation: 'draft_generation',
+        usage: completion.usage
+    });
+
+    const result = parseJsonFromText(completion.text);
     const allowedEmails = new Set(emailCandidates.map((candidate) => candidate.email));
     const selectedEmails = Array.isArray(result.recruiter_emails) ? result.recruiter_emails : [];
     const phoneCandidates = collectPhoneCandidates(item);
@@ -384,7 +391,14 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
         whatsapp_phone: selectedPhone,
         whatsapp_message_draft: selectedPhone ? appendPublicResumeUrl(result.whatsapp_message_draft) : null,
         recruiter_emails: [...new Set(selectedEmails.map((email) => String(email).trim().toLowerCase()).filter((email) => allowedEmails.has(email)))],
-        source_email_candidates: emailCandidates.map((candidate) => candidate.email)
+        source_email_candidates: emailCandidates.map((candidate) => candidate.email),
+        ai_meta: {
+            source: aiConfig.source,
+            provider: aiConfig.provider,
+            model: aiConfig.model,
+            config_id: aiConfig.configId,
+            usage: completion.usage
+        }
     };
 }
 

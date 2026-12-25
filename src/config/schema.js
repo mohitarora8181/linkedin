@@ -95,6 +95,45 @@ const schemaStatements = [
         updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
         CONSTRAINT fk_email_send_limits_user FOREIGN KEY (user_id) REFERENCES linkerin_users(id) ON DELETE CASCADE
     )`,
+    `CREATE TABLE IF NOT EXISTS linkerin_user_ai_configs (
+        id CHAR(36) PRIMARY KEY,
+        user_id CHAR(36) NOT NULL,
+        label VARCHAR(120) NOT NULL,
+        provider ENUM('groq', 'openai', 'gemini', 'anthropic', 'openrouter', 'custom') NOT NULL,
+        model VARCHAR(160) NOT NULL,
+        base_url TEXT NULL,
+        encrypted_api_key TEXT NOT NULL,
+        key_hint VARCHAR(32) NOT NULL,
+        key_fingerprint CHAR(64) NOT NULL,
+        is_default BOOLEAN NOT NULL DEFAULT FALSE,
+        consent_accepted BOOLEAN NOT NULL DEFAULT FALSE,
+        consent_version VARCHAR(32) NOT NULL DEFAULT 'v1',
+        consent_accepted_at DATETIME(3) NULL,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+        CONSTRAINT fk_user_ai_configs_user FOREIGN KEY (user_id) REFERENCES linkerin_users(id) ON DELETE CASCADE,
+        UNIQUE KEY user_ai_configs_unique_idx (user_id, provider, model, key_fingerprint),
+        KEY user_ai_configs_user_default_idx (user_id, is_default, updated_at DESC)
+    )`,
+    `CREATE TABLE IF NOT EXISTS linkerin_ai_usage_logs (
+        id CHAR(36) PRIMARY KEY,
+        user_id CHAR(36) NOT NULL,
+        item_id CHAR(36) NULL,
+        config_id CHAR(36) NULL,
+        source ENUM('platform', 'byok') NOT NULL DEFAULT 'platform',
+        provider VARCHAR(32) NOT NULL,
+        model VARCHAR(160) NOT NULL,
+        operation VARCHAR(64) NOT NULL DEFAULT 'draft_generation',
+        prompt_tokens INT UNSIGNED NOT NULL DEFAULT 0,
+        completion_tokens INT UNSIGNED NOT NULL DEFAULT 0,
+        total_tokens INT UNSIGNED NOT NULL DEFAULT 0,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        CONSTRAINT fk_ai_usage_logs_user FOREIGN KEY (user_id) REFERENCES linkerin_users(id) ON DELETE CASCADE,
+        CONSTRAINT fk_ai_usage_logs_item FOREIGN KEY (item_id) REFERENCES linkerin_items(id) ON DELETE SET NULL,
+        CONSTRAINT fk_ai_usage_logs_config FOREIGN KEY (config_id) REFERENCES linkerin_user_ai_configs(id) ON DELETE SET NULL,
+        KEY ai_usage_logs_user_created_idx (user_id, created_at DESC),
+        KEY ai_usage_logs_user_source_idx (user_id, source, created_at DESC)
+    )`,
 ];
 
 const columnMigrations = {
