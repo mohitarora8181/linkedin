@@ -39,6 +39,75 @@ function buildKeyHint(apiKey) {
     return `${prefix}...${suffix}`;
 }
 
+function parseJsonColumn(value) {
+    if (!value) return null;
+    if (typeof value === 'object') return value;
+    try {
+        return JSON.parse(value);
+    } catch {
+        return null;
+    }
+}
+
+function normalizeGenerationParams(raw) {
+    if (raw === undefined || raw === null || raw === '') return null;
+    if (typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new HttpError(400, 'generationParams must be an object.');
+    }
+
+    const normalized = {};
+
+    if (raw.temperature !== undefined && raw.temperature !== null && raw.temperature !== '') {
+        const value = Number(raw.temperature);
+        if (!Number.isFinite(value) || value < 0 || value > 2) {
+            throw new HttpError(400, 'temperature must be a number between 0 and 2.');
+        }
+        normalized.temperature = Math.round(value * 100) / 100;
+    }
+
+    if (raw.topP !== undefined && raw.topP !== null && raw.topP !== '') {
+        const value = Number(raw.topP);
+        if (!Number.isFinite(value) || value < 0 || value > 1) {
+            throw new HttpError(400, 'topP must be a number between 0 and 1.');
+        }
+        normalized.topP = Math.round(value * 100) / 100;
+    }
+
+    if (raw.topK !== undefined && raw.topK !== null && raw.topK !== '') {
+        const value = Number(raw.topK);
+        if (!Number.isInteger(value) || value < 1 || value > 500) {
+            throw new HttpError(400, 'topK must be an integer between 1 and 500.');
+        }
+        normalized.topK = value;
+    }
+
+    if (raw.maxTokens !== undefined && raw.maxTokens !== null && raw.maxTokens !== '') {
+        const value = Number(raw.maxTokens);
+        if (!Number.isInteger(value) || value < 100 || value > 16384) {
+            throw new HttpError(400, 'maxTokens must be an integer between 100 and 16384.');
+        }
+        normalized.maxTokens = value;
+    }
+
+    if (raw.reasoningEffort !== undefined && raw.reasoningEffort !== null && raw.reasoningEffort !== '') {
+        const value = String(raw.reasoningEffort).trim().toLowerCase();
+        if (!['low', 'medium', 'high'].includes(value)) {
+            throw new HttpError(400, 'reasoningEffort must be one of: low, medium, high.');
+        }
+        normalized.reasoningEffort = value;
+    }
+
+    if (raw.responseFormat !== undefined && raw.responseFormat !== null && raw.responseFormat !== '') {
+        const value = String(raw.responseFormat).trim().toLowerCase();
+        if (!['auto', 'json_object', 'text'].includes(value)) {
+            throw new HttpError(400, 'responseFormat must be one of: auto, json_object, text.');
+        }
+        normalized.responseFormat = value;
+    }
+
+    return Object.keys(normalized).length > 0 ? normalized : null;
+}
+
 function sanitizeConfigRow(row) {
     if (!row) return null;
     return {
@@ -49,6 +118,7 @@ function sanitizeConfigRow(row) {
         baseUrl: row.base_url || null,
         keyHint: row.key_hint,
         isDefault: Boolean(row.is_default),
+        generationParams: parseJsonColumn(row.generation_params),
         consentAccepted: Boolean(row.consent_accepted),
         consentVersion: row.consent_version,
         consentAcceptedAt: row.consent_accepted_at,
@@ -92,7 +162,8 @@ function validateLabel(label, fallbackProvider, fallbackModel) {
 async function listUserAiConfigs({ userId }) {
     const [rows] = await getDatabase().execute(
         `SELECT id, user_id, label, provider, model, base_url, key_hint, is_default,
-                consent_accepted, consent_version, consent_accepted_at, created_at, updated_at
+                generation_params, consent_accepted, consent_version, consent_accepted_at,
+                created_at, updated_at
          FROM linkerin_user_ai_configs
          WHERE user_id = ?
          ORDER BY is_default DESC, updated_at DESC, created_at DESC`,
@@ -120,6 +191,7 @@ async function createUserAiConfig({
     model,
     apiKey,
     baseUrl,
+    generationParams,
     setAsDefault = true,
     consentAccepted
 }) {
@@ -130,6 +202,7 @@ async function createUserAiConfig({
     const validated = validateProviderAndModel({ provider, model });
     const cleanedKey = validateApiKey(apiKey);
     const normalizedBaseUrl = normalizeBaseUrl(baseUrl, validated.provider);
+    const normalizedParams = normalizeGenerationParams(generationParams);
     const configLabel = validateLabel(label, validated.provider, validated.model);
     const encryptedApiKey = encryptSecret(cleanedKey);
     const keyHint = buildKeyHint(cleanedKey);
@@ -155,8 +228,8 @@ async function createUserAiConfig({
         await db.execute(
             `INSERT INTO linkerin_user_ai_configs
              (id, user_id, label, provider, model, base_url, encrypted_api_key, key_hint, key_fingerprint,
-              is_default, consent_accepted, consent_version, consent_accepted_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?, CURRENT_TIMESTAMP(3))`,
+              is_default, generation_params, consent_accepted, consent_version, consent_accepted_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, ?, CURRENT_TIMESTAMP(3))`,
             [
                 id,
                 userId,
@@ -168,6 +241,7 @@ async function createUserAiConfig({
                 keyHint,
                 keyFingerprint,
                 shouldBeDefault,
+                normalizedParams ? JSON.stringify(normalizedParams) : null,
                 BYOK_CONSENT_VERSION
             ]
         );
@@ -179,7 +253,7 @@ async function createUserAiConfig({
     }
 
     const [createdRows] = await db.execute(
-        `SELECT id, label, provider, model, base_url, key_hint, is_default,
+        `SELECT id, label, provider, model, base_url, key_hint, is_default, generation_params,
                 consent_accepted, consent_version, consent_accepted_at, created_at, updated_at
          FROM linkerin_user_ai_configs
          WHERE id = ? AND user_id = ?`,
@@ -188,7 +262,7 @@ async function createUserAiConfig({
     return sanitizeConfigRow(createdRows[0]);
 }
 
-async function updateUserAiConfig({ userId, configId, label, model, baseUrl, apiKey, isDefault }) {
+async function updateUserAiConfig({ userId, configId, label, model, baseUrl, apiKey, generationParams, isDefault }) {
     const db = getDatabase();
     const [existingRows] = await db.execute(
         'SELECT * FROM linkerin_user_ai_configs WHERE id = ? AND user_id = ?',
@@ -215,6 +289,12 @@ async function updateUserAiConfig({ userId, configId, label, model, baseUrl, api
         'base_url = ?'
     ];
     const params = [nextLabel, nextModel, nextBaseUrl];
+
+    if (generationParams !== undefined) {
+        const normalizedParams = normalizeGenerationParams(generationParams);
+        updates.push('generation_params = ?');
+        params.push(normalizedParams ? JSON.stringify(normalizedParams) : null);
+    }
 
     if (apiKey !== undefined && String(apiKey).trim() !== '') {
         const cleanedKey = validateApiKey(apiKey);
@@ -247,7 +327,7 @@ async function updateUserAiConfig({ userId, configId, label, model, baseUrl, api
     }
 
     const [updatedRows] = await db.execute(
-        `SELECT id, label, provider, model, base_url, key_hint, is_default,
+        `SELECT id, label, provider, model, base_url, key_hint, is_default, generation_params,
                 consent_accepted, consent_version, consent_accepted_at, created_at, updated_at
          FROM linkerin_user_ai_configs
          WHERE id = ? AND user_id = ?`,
@@ -318,7 +398,7 @@ async function resolveAiConfigForUser({ userId }) {
     }
 
     const [rows] = await getDatabase().execute(
-        `SELECT id, label, provider, model, base_url, encrypted_api_key
+        `SELECT id, label, provider, model, base_url, encrypted_api_key, generation_params
          FROM linkerin_user_ai_configs
          WHERE user_id = ? AND is_default = TRUE
          ORDER BY updated_at DESC
@@ -345,6 +425,7 @@ async function resolveAiConfigForUser({ userId }) {
         provider: row.provider,
         model: row.model,
         baseUrl: row.base_url || null,
+        generationParams: parseJsonColumn(row.generation_params),
         apiKey: decryptedKey
     };
 }
@@ -357,6 +438,7 @@ module.exports = {
     deleteUserAiConfig,
     fingerprintApiKey,
     listUserAiConfigs,
+    normalizeGenerationParams,
     resolveAiConfigForUser,
     sanitizeConfigRow,
     setDefaultUserAiConfig,

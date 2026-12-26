@@ -106,6 +106,7 @@ const schemaStatements = [
         key_hint VARCHAR(32) NOT NULL,
         key_fingerprint CHAR(64) NOT NULL,
         is_default BOOLEAN NOT NULL DEFAULT FALSE,
+        generation_params JSON NULL,
         consent_accepted BOOLEAN NOT NULL DEFAULT FALSE,
         consent_version VARCHAR(32) NOT NULL DEFAULT 'v1',
         consent_accepted_at DATETIME(3) NULL,
@@ -148,6 +149,9 @@ const columnMigrations = {
     },
     bulk_email_processor: {
         available_at: 'DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)'
+    },
+    linkerin_user_ai_configs: {
+        generation_params: 'JSON NULL'
     }
 };
 

@@ -230,8 +230,11 @@ async function callOpenAiCompatible({
     prompt,
     maxTokens = 900,
     temperature = 0.1,
+    topP,
+    topK,
     reasoningEffort,
     reasoningFormat,
+    responseFormat,
     providerLabel
 }) {
     const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
@@ -249,12 +252,27 @@ async function callOpenAiCompatible({
     }
 
     if (!(providerLabel === 'openai' && isOpenAiReasoningModel(model))) {
-        body.temperature = temperature;
+        if (temperature !== undefined && temperature !== null) {
+            body.temperature = temperature;
+        }
+        if (topP !== undefined && topP !== null) {
+            body.top_p = topP;
+        }
+    }
+
+    if ((providerLabel === 'openrouter' || providerLabel === 'custom') && topK !== undefined && topK !== null) {
+        body.top_k = topK;
+    }
+
+    if (responseFormat === 'json_object') {
+        body.response_format = { type: 'json_object' };
     }
 
     if (providerLabel === 'groq') {
         if (reasoningEffort) body.reasoning_effort = reasoningEffort;
         if (reasoningFormat) body.reasoning_format = reasoningFormat;
+    } else if (providerLabel === 'openai' && isOpenAiReasoningModel(model) && reasoningEffort) {
+        body.reasoning_effort = reasoningEffort;
     }
 
     const headers = {
@@ -302,9 +320,25 @@ async function callOpenAiCompatible({
     return { text, usage: normalizeUsage(providerLabel, payload) };
 }
 
-async function callGemini({ apiKey, baseUrl, model, prompt, maxTokens = 900, temperature = 0.1 }) {
+async function callGemini({ apiKey, baseUrl, model, prompt, maxTokens = 900, temperature = 0.1, topP, topK, responseFormat }) {
     const root = (baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
     const endpoint = `${root}/models/${encodeURIComponent(model)}:generateContent`;
+
+    const generationConfig = {
+        maxOutputTokens: maxTokens
+    };
+    if (responseFormat !== 'text') {
+        generationConfig.responseMimeType = 'application/json';
+    }
+    if (temperature !== undefined && temperature !== null) {
+        generationConfig.temperature = temperature;
+    }
+    if (topP !== undefined && topP !== null) {
+        generationConfig.topP = topP;
+    }
+    if (topK !== undefined && topK !== null) {
+        generationConfig.topK = topK;
+    }
 
     const response = await fetch(endpoint, {
         method: 'POST',
@@ -314,11 +348,7 @@ async function callGemini({ apiKey, baseUrl, model, prompt, maxTokens = 900, tem
         },
         body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig: {
-                responseMimeType: 'application/json',
-                maxOutputTokens: maxTokens,
-                temperature
-            }
+            generationConfig
         })
     });
 
@@ -338,9 +368,24 @@ async function callGemini({ apiKey, baseUrl, model, prompt, maxTokens = 900, tem
     return { text, usage: normalizeUsage('gemini', payload) };
 }
 
-async function callAnthropic({ apiKey, baseUrl, model, prompt, maxTokens = 900, temperature = 0.1 }) {
+async function callAnthropic({ apiKey, baseUrl, model, prompt, maxTokens = 900, temperature = 0.1, topP, topK }) {
     const root = (baseUrl || 'https://api.anthropic.com/v1').replace(/\/+$/, '');
     const endpoint = `${root}/messages`;
+
+    const body = {
+        model,
+        max_tokens: maxTokens,
+        messages: [{ role: 'user', content: prompt }]
+    };
+    if (temperature !== undefined && temperature !== null) {
+        body.temperature = temperature;
+    }
+    if (topP !== undefined && topP !== null) {
+        body.top_p = topP;
+    }
+    if (topK !== undefined && topK !== null) {
+        body.top_k = topK;
+    }
 
     const response = await fetch(endpoint, {
         method: 'POST',
@@ -349,12 +394,7 @@ async function callAnthropic({ apiKey, baseUrl, model, prompt, maxTokens = 900, 
             'anthropic-version': '2023-06-01',
             'Content-Type': 'application/json'
         },
-        body: JSON.stringify({
-            model,
-            max_tokens: maxTokens,
-            temperature,
-            messages: [{ role: 'user', content: prompt }]
-        })
+        body: JSON.stringify(body)
     });
 
     const payload = await response.json().catch(() => null);
@@ -373,7 +413,17 @@ async function callAnthropic({ apiKey, baseUrl, model, prompt, maxTokens = 900, 
     return { text, usage: normalizeUsage('anthropic', payload) };
 }
 
-async function generateAiCompletionWithUsage({ config, prompt, maxTokens = 900, temperature = 0.1, reasoningEffort, reasoningFormat }) {
+async function generateAiCompletionWithUsage({
+    config,
+    prompt,
+    maxTokens = 900,
+    temperature = 0.1,
+    topP,
+    topK,
+    reasoningEffort,
+    reasoningFormat,
+    responseFormat = 'auto'
+}) {
     if (!config?.apiKey) {
         throw new HttpError(500, `API key is not configured for provider ${config?.provider || 'unknown'}.`);
     }
@@ -392,7 +442,10 @@ async function generateAiCompletionWithUsage({ config, prompt, maxTokens = 900, 
             model: config.model,
             prompt,
             maxTokens,
-            temperature
+            temperature,
+            topP,
+            topK,
+            responseFormat
         });
     }
 
@@ -403,7 +456,9 @@ async function generateAiCompletionWithUsage({ config, prompt, maxTokens = 900, 
             model: config.model,
             prompt,
             maxTokens,
-            temperature
+            temperature,
+            topP,
+            topK
         });
     }
 
@@ -414,8 +469,11 @@ async function generateAiCompletionWithUsage({ config, prompt, maxTokens = 900, 
         prompt,
         maxTokens,
         temperature,
+        topP,
+        topK,
         reasoningEffort,
         reasoningFormat,
+        responseFormat,
         providerLabel: config.provider
     });
 }

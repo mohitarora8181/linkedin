@@ -40,6 +40,7 @@ async function createAiConfig(req, res, next) {
             model: req.body?.model,
             apiKey: req.body?.apiKey,
             baseUrl: req.body?.baseUrl,
+            generationParams: req.body?.generationParams,
             setAsDefault: req.body?.setAsDefault,
             consentAccepted: req.body?.consentAccepted
         });
@@ -63,6 +64,7 @@ async function updateAiConfig(req, res, next) {
             model: req.body?.model,
             baseUrl: req.body?.baseUrl,
             apiKey: req.body?.apiKey,
+            generationParams: req.body?.generationParams,
             isDefault: req.body?.isDefault
         });
         const state = await listUserAiConfigs({ userId: req.user.id });

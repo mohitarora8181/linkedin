@@ -330,15 +330,19 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
         emailCandidates: emailCandidates.length
     });
 
+    const userParams = aiConfig.generationParams || {};
     let completion;
     try {
         completion = await generateAiCompletionWithUsage({
             config: aiConfig,
             prompt,
-            maxTokens: 900,
-            reasoningEffort: 'low',
+            maxTokens: userParams.maxTokens ?? 1400,
+            temperature: userParams.temperature ?? 0.1,
+            topP: userParams.topP,
+            topK: userParams.topK,
+            reasoningEffort: userParams.reasoningEffort ?? 'low',
             reasoningFormat: 'hidden',
-            temperature: 0.1
+            responseFormat: userParams.responseFormat ?? 'auto'
         });
     } catch (error) {
         logger.error(
