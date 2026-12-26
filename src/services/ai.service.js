@@ -2,6 +2,7 @@ const { getDatabase } = require('../config/database');
 const { mapItem, mapProfile, serializeJson } = require('../utils/database');
 const logger = require('../utils/logger');
 const { formatEmailBody } = require('../utils/email-format');
+const { parseJsonFromText } = require('../utils/json-parse');
 const { queueAutoEmailForItem } = require('./gmail.service');
 const { createBulkEmailBatchFromDraft } = require('./bulk-email.service');
 const { getPublicResumeUrl } = require('./profile.service');
@@ -10,23 +11,6 @@ const { generateAiCompletionWithUsage } = require('./ai-provider.service');
 const { recordAiUsage } = require('./ai-usage.service');
 
 const MAX_EMAIL_CANDIDATES_FOR_PROMPT = 100;
-
-function parseJsonFromText(text) {
-    const cleaned = String(text || '')
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
-        .replace(/^```json\s*/i, '')
-        .replace(/^```\s*/i, '')
-        .replace(/```$/i, '')
-        .trim();
-
-    try {
-        return JSON.parse(cleaned);
-    } catch {
-        const match = cleaned.match(/\{[\s\S]*\}/);
-        if (match) return JSON.parse(match[0]);
-        throw new Error('Groq returned non-JSON mail content.');
-    }
-}
 
 async function getItem(itemId) {
     const [rows] = await getDatabase().execute('SELECT * FROM linkerin_items WHERE id = ?', [itemId]);
