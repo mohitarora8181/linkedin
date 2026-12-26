@@ -264,7 +264,10 @@ async function callOpenAiCompatible({
         body.top_k = topK;
     }
 
-    if (responseFormat === 'json_object') {
+    if (
+        responseFormat === 'json_object'
+        || (providerLabel === 'openrouter' && responseFormat === 'auto' && /^openrouter\/free$/i.test(String(model || '').trim()))
+    ) {
         body.response_format = { type: 'json_object' };
     }
 

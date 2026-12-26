@@ -365,7 +365,20 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
         usage: completion.usage
     });
 
-    const result = parseJsonFromText(completion.text);
+    let result;
+    try {
+        result = parseJsonFromText(completion.text);
+    } catch (parseError) {
+        logger.error(`AI response was not valid JSON for item ${item.id}`, parseError, {
+            source: aiConfig.source,
+            provider: aiConfig.provider,
+            model: aiConfig.model,
+            configId: aiConfig.configId,
+            responseLength: String(completion.text || '').length,
+            responsePreview: String(completion.text || '').slice(0, 500)
+        });
+        throw parseError;
+    }
     const allowedEmails = new Set(emailCandidates.map((candidate) => candidate.email));
     const selectedEmails = Array.isArray(result.recruiter_emails) ? result.recruiter_emails : [];
     const phoneCandidates = collectPhoneCandidates(item);
