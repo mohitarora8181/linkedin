@@ -348,7 +348,8 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
                 source: aiConfig.source,
                 provider: aiConfig.provider,
                 model: aiConfig.model,
-                configId: aiConfig.configId
+                configId: aiConfig.configId,
+                details: error?.details || null
             }
         );
         throw error;

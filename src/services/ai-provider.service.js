@@ -275,11 +275,22 @@ async function callOpenAiCompatible({
     const payload = await response.json().catch(() => null);
     // Some wrappers (including OpenRouter) can return an error object even with HTTP 200.
     if (!response.ok || payload?.error) {
-        const errorMessage = payload?.error?.message || payload?.message || `${providerLabel} mail generation failed.`;
+        const providerName = payload?.error?.metadata?.provider_name || null;
+        const rawUpstream = payload?.error?.metadata?.raw || null;
+        const baseMessage = payload?.error?.message || payload?.message || `${providerLabel} mail generation failed.`;
+        const upstreamDetail = typeof rawUpstream === 'string' && rawUpstream.trim()
+            ? rawUpstream.trim().slice(0, 300)
+            : null;
+        const errorMessage = upstreamDetail && /provider returned error/i.test(baseMessage)
+            ? `${baseMessage}${providerName ? ` (${providerName})` : ''}: ${upstreamDetail}`
+            : baseMessage;
+
         throw new HttpError(502, errorMessage, {
             provider: providerLabel,
+            providerName,
             model,
             status: payload?.error?.code || response.status,
+            rawError: upstreamDetail,
             failedGeneration: payload?.error?.failed_generation
         });
     }
