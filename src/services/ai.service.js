@@ -13,6 +13,7 @@ const MAX_EMAIL_CANDIDATES_FOR_PROMPT = 100;
 
 function parseJsonFromText(text) {
     const cleaned = String(text || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
         .replace(/^```json\s*/i, '')
         .replace(/^```\s*/i, '')
         .replace(/```$/i, '')

@@ -98,8 +98,113 @@ function toNonNegativeInt(value) {
     return Math.round(parsed);
 }
 
-function normalizeUsage(provider, payload) {
+function stripThinkingTags(text) {
+    return String(text || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .trim();
+}
+
+function extractTextFromContentField(content) {
+    if (typeof content === 'string') {
+        return content;
+    }
+    if (Array.isArray(content)) {
+        return content
+            .map((part) => {
+                if (typeof part === 'string') return part;
+                if (part?.type === 'text' && typeof part.text === 'string') return part.text;
+                if (typeof part?.text === 'string' && !part?.type) return part.text;
+                if (typeof part?.content === 'string') return part.content;
+                return '';
+            })
+            .filter(Boolean)
+            .join('\n');
+    }
+    if (content && typeof content === 'object') {
+        return JSON.stringify(content);
+    }
+    return '';
+}
+
+function extractTextFromPayload(provider, payload) {
+    if (!payload || typeof payload !== 'object') return '';
+
     if (provider === 'gemini') {
+        const parts = payload?.candidates?.[0]?.content?.parts;
+        if (Array.isArray(parts)) {
+            const nonThought = parts
+                .filter((part) => !part?.thought && typeof part?.text === 'string')
+                .map((part) => part.text)
+                .join('\n');
+            if (nonThought.trim()) return stripThinkingTags(nonThought);
+            const anyText = parts
+                .filter((part) => typeof part?.text === 'string')
+                .map((part) => part.text)
+                .join('\n');
+            if (anyText.trim()) return stripThinkingTags(anyText);
+        }
+    }
+
+    if (provider === 'anthropic') {
+        const text = Array.isArray(payload?.content)
+            ? payload.content
+                .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+                .map((block) => block.text)
+                .join('\n')
+            : '';
+        if (text.trim()) return stripThinkingTags(text);
+    }
+
+    // Standard OpenAI / Groq / OpenRouter / Custom chat completion shape
+    const choice = payload?.choices?.[0];
+    if (choice) {
+        const fromMessage = extractTextFromContentField(choice?.message?.content);
+        if (fromMessage.trim()) return stripThinkingTags(fromMessage);
+
+        if (typeof choice?.text === 'string' && choice.text.trim()) {
+            return stripThinkingTags(choice.text);
+        }
+
+        const reasoningFallback = choice?.message?.reasoning || choice?.message?.reasoning_content;
+        if (typeof reasoningFallback === 'string' && reasoningFallback.trim()) {
+            return stripThinkingTags(reasoningFallback);
+        }
+    }
+
+    // OpenAI Responses API shape
+    if (typeof payload?.output_text === 'string' && payload.output_text.trim()) {
+        return stripThinkingTags(payload.output_text);
+    }
+    if (Array.isArray(payload?.output)) {
+        const fromOutput = payload.output
+            .flatMap((entry) => Array.isArray(entry?.content) ? entry.content : [])
+            .filter((part) => (part?.type === 'output_text' || part?.type === 'text') && typeof part.text === 'string')
+            .map((part) => part.text)
+            .join('\n');
+        if (fromOutput.trim()) return stripThinkingTags(fromOutput);
+    }
+
+    // Proxied Anthropic / Gemini shapes returned by custom wrappers
+    if (Array.isArray(payload?.content)) {
+        const fromBlocks = payload.content
+            .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+            .map((block) => block.text)
+            .join('\n');
+        if (fromBlocks.trim()) return stripThinkingTags(fromBlocks);
+    }
+    if (Array.isArray(payload?.candidates?.[0]?.content?.parts)) {
+        const fromParts = payload.candidates[0].content.parts
+            .filter((part) => !part?.thought && typeof part?.text === 'string')
+            .map((part) => part.text)
+            .join('\n');
+        if (fromParts.trim()) return stripThinkingTags(fromParts);
+    }
+
+    return '';
+}
+
+function normalizeUsage(provider, payload) {
+    if (provider === 'gemini' || payload?.usageMetadata) {
         const meta = payload?.usageMetadata || {};
         const promptTokens = toNonNegativeInt(meta.promptTokenCount);
         const completionTokens = toNonNegativeInt(meta.candidatesTokenCount);
@@ -107,22 +212,15 @@ function normalizeUsage(provider, payload) {
         return { promptTokens, completionTokens, totalTokens };
     }
 
-    if (provider === 'anthropic') {
-        const usage = payload?.usage || {};
-        const promptTokens = toNonNegativeInt(usage.input_tokens);
-        const completionTokens = toNonNegativeInt(usage.output_tokens);
-        return {
-            promptTokens,
-            completionTokens,
-            totalTokens: promptTokens + completionTokens
-        };
-    }
-
     const usage = payload?.usage || {};
-    const promptTokens = toNonNegativeInt(usage.prompt_tokens);
-    const completionTokens = toNonNegativeInt(usage.completion_tokens);
+    const promptTokens = toNonNegativeInt(usage.prompt_tokens ?? usage.input_tokens);
+    const completionTokens = toNonNegativeInt(usage.completion_tokens ?? usage.output_tokens);
     const totalTokens = toNonNegativeInt(usage.total_tokens) || (promptTokens + completionTokens);
     return { promptTokens, completionTokens, totalTokens };
+}
+
+function isOpenAiReasoningModel(model) {
+    return /^(?:o1|o3|o4|gpt-5)(?:[-.]|$)/i.test(String(model || '').trim());
 }
 
 async function callOpenAiCompatible({
@@ -139,36 +237,54 @@ async function callOpenAiCompatible({
     const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
     const body = {
         model,
-        max_completion_tokens: maxTokens,
-        temperature,
         messages: [{ role: 'user', content: prompt }]
     };
+
+    // OpenRouter and many OpenAI-compatible wrappers expect `max_tokens`.
+    // Groq and OpenAI reasoning models use `max_completion_tokens`.
+    if (providerLabel === 'groq' || providerLabel === 'openai') {
+        body.max_completion_tokens = maxTokens;
+    } else {
+        body.max_tokens = maxTokens;
+    }
+
+    if (!(providerLabel === 'openai' && isOpenAiReasoningModel(model))) {
+        body.temperature = temperature;
+    }
 
     if (providerLabel === 'groq') {
         if (reasoningEffort) body.reasoning_effort = reasoningEffort;
         if (reasoningFormat) body.reasoning_format = reasoningFormat;
     }
 
+    const headers = {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+    };
+    if (providerLabel === 'openrouter') {
+        headers['HTTP-Referer'] = (process.env.PUBLIC_WEB_URL || 'https://linkerin.toopsy.app').replace(/\/+$/, '');
+        headers['X-Title'] = 'LinkerIn';
+    }
+
     const response = await fetch(endpoint, {
         method: 'POST',
-        headers: {
-            Authorization: `Bearer ${apiKey}`,
-            'Content-Type': 'application/json'
-        },
+        headers,
         body: JSON.stringify(body)
     });
 
     const payload = await response.json().catch(() => null);
-    if (!response.ok) {
-        throw new HttpError(502, payload?.error?.message || `${providerLabel} mail generation failed.`, {
+    // Some wrappers (including OpenRouter) can return an error object even with HTTP 200.
+    if (!response.ok || payload?.error) {
+        const errorMessage = payload?.error?.message || payload?.message || `${providerLabel} mail generation failed.`;
+        throw new HttpError(502, errorMessage, {
             provider: providerLabel,
             model,
-            status: response.status,
+            status: payload?.error?.code || response.status,
             failedGeneration: payload?.error?.failed_generation
         });
     }
 
-    const text = payload?.choices?.[0]?.message?.content;
+    const text = extractTextFromPayload(providerLabel, payload);
     if (!text) {
         throw new HttpError(502, `${providerLabel} returned empty content.`, { provider: providerLabel, model });
     }
@@ -204,10 +320,7 @@ async function callGemini({ apiKey, baseUrl, model, prompt, maxTokens = 900, tem
         });
     }
 
-    const text = payload?.candidates?.[0]?.content?.parts
-        ?.map((part) => part.text)
-        .filter(Boolean)
-        .join('\n');
+    const text = extractTextFromPayload('gemini', payload);
     if (!text) {
         throw new HttpError(502, 'Gemini returned empty content.', { provider: 'gemini', model });
     }
@@ -242,10 +355,7 @@ async function callAnthropic({ apiKey, baseUrl, model, prompt, maxTokens = 900, 
         });
     }
 
-    const text = payload?.content
-        ?.filter((block) => block?.type === 'text' && block.text)
-        .map((block) => block.text)
-        .join('\n');
+    const text = extractTextFromPayload('anthropic', payload);
     if (!text) {
         throw new HttpError(502, 'Anthropic returned empty content.', { provider: 'anthropic', model });
     }
@@ -307,8 +417,10 @@ async function generateAiCompletion(options) {
 module.exports = {
     PROVIDER_MAP,
     SUPPORTED_PROVIDERS,
+    extractTextFromPayload,
     generateAiCompletion,
     generateAiCompletionWithUsage,
     normalizeBaseUrl,
-    normalizeUsage
+    normalizeUsage,
+    stripThinkingTags
 };
