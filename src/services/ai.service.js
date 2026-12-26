@@ -12,6 +12,17 @@ const { recordAiUsage } = require('./ai-usage.service');
 
 const MAX_EMAIL_CANDIDATES_FOR_PROMPT = 100;
 
+function parseBooleanFlag(value) {
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number') return value !== 0;
+    if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase();
+        if (['true', '1', 'yes'].includes(normalized)) return true;
+        if (['false', '0', 'no', 'null', ''].includes(normalized)) return false;
+    }
+    return false;
+}
+
 async function getItem(itemId) {
     const [rows] = await getDatabase().execute('SELECT * FROM linkerin_items WHERE id = ?', [itemId]);
     const data = mapItem(rows[0]);
@@ -247,7 +258,7 @@ Bulk email trigger: ${item.item_type === 'post' && emailCandidates.length >= 5
 
 Rules:
 0. Write every generated email, LinkedIn, and WhatsApp message draft strictly in the candidate's first-person voice, using "I", "me", and "my" as appropriate. Never describe or refer to the candidate in third person (for example, "the candidate has" or "[Name] has").
-1. For outreach items, always set is_job_related true. For LinkedIn job items, set it true. For LinkedIn posts, set is_job_related true when it clearly contains hiring, a role, an application path, job hashtags, compensation, or an application email. Prefer true for borderline hiring content. Always set it true when the bulk email trigger above is active.
+1. For outreach items, always set is_job_related true. For LinkedIn job items, set it true. For LinkedIn posts, set is_job_related true when it clearly contains hiring, a role, an application path, job hashtags, compensation, or an application email. Prefer true for borderline hiring content. Never set is_job_related to false because of an experience gap, missing skill, location, or seniority mismatch. Always set it true when the bulk email trigger above is active.
 2. Choose recruiter_emails only from Email candidates found in the source. Select only an email that is clearly a recruiter, hiring manager, company careers/HR inbox, job application contact, or explicitly named contact for this opportunity. Exclude the candidate's own email, unrelated business emails, and newsletter/support addresses. If an author only shares another company's post, do not use the author's email unless they explicitly invite applications. Keep direct application/contact emails first. Return [] when no candidate is clearly suitable. Never guess or construct an email. When the bulk email trigger is active, recipient selection is handled deterministically from all distinct source emails, so do not omit addresses based on this relevance filter.
 3. Decide whether the author is the direct hiring contact. Mention that briefly in reason.
 4. Candidate profile accuracy is mandatory:
@@ -410,9 +421,29 @@ async function processAiParsingJob({ itemId }) {
         publicResumeUrl: resumeProfile.publicResumeUrl
     });
     const hasBulkEmailRecipients = item.item_type === 'post' && result.source_email_candidates.length >= 5;
+    const rawJobFlag = result.is_job_related
+        ?? result.isJobRelated
+        ?? result.job_related
+        ?? result.is_job;
+    const hasGeneratedDraft = Boolean(
+        typeof result.subject === 'string' && result.subject.trim()
+        && typeof result.message === 'string' && result.message.trim()
+    );
     const isJobRelated = item.item_type === 'outreach' || item.item_type === 'job'
         ? true
-        : hasBulkEmailRecipients || Boolean(result.is_job_related);
+        : hasBulkEmailRecipients || parseBooleanFlag(rawJobFlag) || hasGeneratedDraft;
+
+    if (!isJobRelated) {
+        logger.info(`AI marked post item ${item.id} as not job-related`, {
+            source: result.ai_meta?.source,
+            provider: result.ai_meta?.provider,
+            model: result.ai_meta?.model,
+            rawJobFlag,
+            hasGeneratedDraft,
+            responseKeys: Object.keys(result || {}),
+            reason: result.reason || null
+        });
+    }
 
     // Normalize recruiter_emails — accept both old string and new array format from AI
     let recruiterEmails = null;
