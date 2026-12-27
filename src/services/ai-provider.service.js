@@ -277,8 +277,8 @@ async function callOpenAiCompatible({
     } else if (providerLabel === 'openai' && isOpenAiReasoningModel(model) && reasoningEffort) {
         body.reasoning_effort = reasoningEffort;
     } else if (providerLabel === 'openrouter') {
-        // Ask OpenRouter to cap reasoning tokens and keep internal thinking out of content
-        // so reasoning models don't exhaust max_tokens before producing the final JSON.
+        // Ask OpenRouter to keep reasoning brief and excluded from content
+        // so reasoning models don't exhaust max_tokens before emitting JSON.
         body.reasoning = {
             effort: reasoningEffort || 'low',
             exclude: true
@@ -294,13 +294,18 @@ async function callOpenAiCompatible({
         headers['X-Title'] = 'LinkerIn';
     }
 
-    const response = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body)
-    });
+    async function sendRequest(requestBody) {
+        const res = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(requestBody)
+        });
+        const data = await res.json().catch(() => null);
+        return { res, data };
+    }
 
-    const payload = await response.json().catch(() => null);
+    let { res: response, data: payload } = await sendRequest(body);
+
     // Some wrappers (including OpenRouter) can return an error object even with HTTP 200.
     if (!response.ok || payload?.error) {
         const providerName = payload?.error?.metadata?.provider_name || null;
@@ -323,12 +328,40 @@ async function callOpenAiCompatible({
         });
     }
 
-    const choice = payload?.choices?.[0];
-    const messageContent = extractTextFromContentField(choice?.message?.content);
+    let choice = payload?.choices?.[0];
+    let messageContent = extractTextFromContentField(choice?.message?.content);
+
+    // If a reasoning model hit max_tokens before emitting any content on OpenRouter,
+    // retry once with a larger budget and minimal/disabled reasoning effort.
+    if (
+        providerLabel === 'openrouter'
+        && !messageContent.trim()
+        && choice?.finish_reason === 'length'
+    ) {
+        const retryMaxTokens = Math.min(Math.max(maxTokens * 2, 4096), 8192);
+        const retryBody = {
+            ...body,
+            max_tokens: retryMaxTokens,
+            reasoning: {
+                enabled: false,
+                exclude: true
+            }
+        };
+        const retry = await sendRequest(retryBody);
+        if (retry.res.ok && !retry.data?.error) {
+            response = retry.res;
+            payload = retry.data;
+            choice = payload?.choices?.[0];
+            messageContent = extractTextFromContentField(choice?.message?.content);
+        }
+    }
+
     const hasReasoningOnly = !messageContent.trim()
         && Boolean(choice?.message?.reasoning || choice?.message?.reasoning_content);
 
-    if (hasReasoningOnly && choice?.finish_reason === 'length') {
+    const reasoningTokens = toNonNegativeInt(payload?.usage?.completion_tokens_details?.reasoning_tokens);
+
+    if ((hasReasoningOnly || !messageContent.trim()) && choice?.finish_reason === 'length') {
         throw new HttpError(
             502,
             `${providerLabel} hit maxTokens (${maxTokens}) while reasoning before producing the final JSON. Increase Max Tokens in Advanced model settings or choose a non-reasoning model.`,
@@ -336,7 +369,8 @@ async function callOpenAiCompatible({
                 provider: providerLabel,
                 model,
                 finishReason: choice.finish_reason,
-                maxTokens
+                maxTokens,
+                reasoningTokens
             }
         );
     }
@@ -346,7 +380,8 @@ async function callOpenAiCompatible({
         throw new HttpError(502, `${providerLabel} returned empty content.`, {
             provider: providerLabel,
             model,
-            finishReason: choice?.finish_reason || null
+            finishReason: choice?.finish_reason || null,
+            reasoningTokens
         });
     }
     return { text, usage: normalizeUsage(providerLabel, payload) };

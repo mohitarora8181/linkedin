@@ -210,11 +210,14 @@ function collectEmailCandidates(item) {
 }
 
 function collectPhoneCandidates(item) {
-    const content = JSON.stringify(item.content || {});
+    const content = item.content || {};
+    const searchableText = item.item_type === 'post' || item.item_type === 'outreach'
+        ? String(content.content || '')
+        : [content.description, content.recruiter?.phone].filter(Boolean).join('\n');
     const candidates = new Map();
     const phonePattern = /(?<!\d)(?:\+|00)?\d(?:[\d(). -]*\d){6,14}(?!\d)/g;
 
-    for (const match of content.matchAll(phonePattern)) {
+    for (const match of searchableText.matchAll(phonePattern)) {
         const phone = match[0].trim();
         const digits = phone.replace(/\D/g, '');
         if (digits.length >= 8 && digits.length <= 15 && !candidates.has(digits)) {
@@ -326,7 +329,7 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
     });
 
     const userParams = aiConfig.generationParams || {};
-    const defaultMaxTokens = aiConfig.provider === 'openrouter' ? 2400 : 1400;
+    const defaultMaxTokens = aiConfig.provider === 'openrouter' ? 4096 : 1400;
     let completion;
     try {
         completion = await generateAiCompletionWithUsage({
