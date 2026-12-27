@@ -47,7 +47,16 @@ function extractBalancedJsonObjects(text) {
     return candidates;
 }
 
-const EXPECTED_DRAFT_KEYS = ['is_job_related', 'isJobRelated', 'recruiter_emails', 'subject', 'message', 'reason'];
+const EXPECTED_DRAFT_KEYS = [
+    'is_job_related',
+    'isJobRelated',
+    'job_related',
+    'is_job',
+    'recruiter_emails',
+    'subject',
+    'message',
+    'reason'
+];
 
 function scoreParsedObject(obj) {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return -1;
@@ -56,6 +65,12 @@ function scoreParsedObject(obj) {
         if (Object.hasOwn(obj, key)) score += 1;
     }
     return score;
+}
+
+function isEmailCandidateFragment(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    const keys = Object.keys(obj);
+    return keys.length > 0 && keys.every((key) => key === 'email' || key === 'source');
 }
 
 function parseJsonFromText(text) {
@@ -69,10 +84,12 @@ function parseJsonFromText(text) {
         .replace(/```$/i, '')
         .trim();
 
-    // 1. Direct parse for clean JSON responses.
+    // 1. Direct parse for clean JSON responses (reject prompt fragments like {email, source}).
     try {
         const direct = JSON.parse(cleaned);
-        if (direct && typeof direct === 'object') return direct;
+        if (direct && typeof direct === 'object' && !Array.isArray(direct) && !isEmailCandidateFragment(direct) && scoreParsedObject(direct) >= 1) {
+            return direct;
+        }
     } catch {
         // Fall through to block extraction.
     }
@@ -83,24 +100,26 @@ function parseJsonFromText(text) {
         const block = fencedMatches[i][1].trim();
         try {
             const parsed = JSON.parse(block);
-            if (parsed && typeof parsed === 'object') return parsed;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !isEmailCandidateFragment(parsed) && scoreParsedObject(parsed) >= 1) {
+                return parsed;
+            }
         } catch {
             // Try balanced extraction inside this block next.
         }
     }
 
     // 3. Extract all string-aware balanced JSON objects and pick the best match
-    //    (preferring expected draft keys, breaking ties in favor of the last object).
+    //    (must contain at least 1 expected draft key; never accept unrelated objects like {email, source}).
     const candidates = extractBalancedJsonObjects(withoutThinking);
     let bestObject = null;
-    let bestScore = -1;
+    let bestScore = 0;
 
     for (const candidate of candidates) {
         try {
             const parsed = JSON.parse(candidate);
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || isEmailCandidateFragment(parsed)) continue;
             const score = scoreParsedObject(parsed);
-            if (score >= bestScore) {
+            if (score >= 1 && score >= bestScore) {
                 bestScore = score;
                 bestObject = parsed;
             }

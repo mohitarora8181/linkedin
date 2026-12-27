@@ -35,6 +35,11 @@ test('strips <think> blocks and ignores non-JSON braces in prose', () => {
     assert.equal(parsed.reason, 'Update post.');
 });
 
+test('rejects unrelated {email, source} candidate fragments copied from reasoning', () => {
+    const input = 'Checking email candidates: {"email":"hr@example.com","source":"post body"} (response truncated before final JSON)';
+    assert.throws(() => parseJsonFromText(input), /non-JSON/i);
+});
+
 test('throws a clear error when no valid JSON object exists', () => {
     assert.throws(() => parseJsonFromText('No JSON here at all'), /non-JSON/i);
 });
