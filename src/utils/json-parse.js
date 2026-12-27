@@ -54,6 +54,7 @@ const EXPECTED_DRAFT_KEYS = [
     'is_job',
     'recruiter_emails',
     'subject',
+    'email_parts',
     'message',
     'reason'
 ];

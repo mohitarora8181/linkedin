@@ -4,7 +4,7 @@ const { getDatabase } = require('../config/database');
 const { getItemForUser, updateItem } = require('./item.service');
 const { decryptSecret } = require('../utils/secret');
 const { HttpError } = require('../utils/http-error');
-const { formatEmailBody } = require('../utils/email-format');
+const { emailBodyToHtml, formatEmailBody } = require('../utils/email-format');
 const { publishGmailSendJob } = require('./queue.service');
 const logger = require('../utils/logger');
 
@@ -40,14 +40,29 @@ function encodeMimeHeader(value) {
 
 function buildMimeMessage({ body, recipients, subject }) {
     const formattedBody = formatEmailBody(body);
+    const plainBody = formattedBody.replace(/\r?\n/g, '\r\n');
+    const htmlBody = emailBodyToHtml(formattedBody);
+    const boundary = `linkerin_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+
     const lines = [
         `To: ${recipients.join(', ')}`,
         `Subject: ${encodeMimeHeader(subject.replace(/[\r\n]+/g, ' ').trim())}`,
+        'MIME-Version: 1.0',
+        `Content-Type: multipart/alternative; boundary="${boundary}"`,
+        '',
+        `--${boundary}`,
         'Content-Type: text/plain; charset="UTF-8"',
         'Content-Transfer-Encoding: 8bit',
-        'MIME-Version: 1.0',
         '',
-        formattedBody
+        plainBody,
+        '',
+        `--${boundary}`,
+        'Content-Type: text/html; charset="UTF-8"',
+        'Content-Transfer-Encoding: 8bit',
+        '',
+        htmlBody,
+        '',
+        `--${boundary}--`
     ];
 
     return lines.join('\r\n');

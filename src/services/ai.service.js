@@ -1,7 +1,7 @@
 const { getDatabase } = require('../config/database');
 const { mapItem, mapProfile, serializeJson } = require('../utils/database');
 const logger = require('../utils/logger');
-const { formatEmailBody } = require('../utils/email-format');
+const { formatEmailBody, formatStructuredEmail } = require('../utils/email-format');
 const { parseJsonFromText } = require('../utils/json-parse');
 const { queueAutoEmailForItem } = require('./gmail.service');
 const { createBulkEmailBatchFromDraft } = require('./bulk-email.service');
@@ -283,24 +283,16 @@ Rules:
      • Subject Line: Use a clear exploratory / general application subject, e.g. "Exploring Opportunities at [Company] — [Candidate Name]" or "General Application: [Field/Specialization] — [Candidate Name]" (do NOT use the senior job title).
      • LinkedIn message draft: Apply the same exploratory framing — introduce the candidate's verified background and ask about any suitable or upcoming junior/associate openings in their team.
      • Note the experience comparison and general application framing in the "reason" field.
-6. Email formatting & structure:
-   - Write a concise, ready-to-send 120-180 word email in plain, natural text.
-   - Strictly format with clean section spacing:
-     Line 1: Professional salutation alone (e.g. "Hi [Name]," or "Hello,")
-     \n\n
-     Paragraph 1: Context/Hook (or exploratory interest in their team if experience gap)
-     \n\n
-     Paragraph 2: Candidate's verified experience, key technologies, and relevant fit
-     \n\n
-     Paragraph 3: Low-friction next step / call to action
-     \n\n
-     Closing & Sign-off on its own line: "Best regards," (or "Sincerely,")
-     \n
-     Candidate's actual full name from resume
-   - Do NOT put greeting and body on the same line.
-   - Do NOT put sign-off and candidate name on the same line.
-   - Do NOT use markdown asterisks (no **bold**, no *italics*), bullet points, or placeholder brackets like [Your Name].
-   - Do NOT prepend "Subject:" into the message body.
+6. Email formatting & dedicated section structure (MANDATORY):
+   - Return the email broken into dedicated structured fields inside "email_parts" (our server renders the exact email spacing and HTML for Gmail so formatting never breaks):
+     • salutation: short greeting line only (e.g. "Hi Praveena," or "Hello,").
+     • intro: 1–2 sentences opening the email (context/hook, or exploratory interest in their team when there is an experience gap).
+     • paragraphs: array of 1–2 concise body paragraphs highlighting verified experience, key technologies, and fit.
+     • closing: 1–2 sentences with a clear, low-friction call to action.
+     • references: array of relevant link lines (always include the exact public resume URL if supplied, e.g. "Resume: <url>", plus verified GitHub/portfolio links from the resume when helpful).
+     • signature: { "signoff": "Best regards,", "name": "candidate full name", "designation": "current title from resume", "contact": "phone | email from resume" }.
+   - Total prose across intro + paragraphs + closing should be concise (120–180 words), plain natural text — no markdown asterisks, no bullet points, no placeholder brackets, and never prepend "Subject:".
+   - Also set "message" to null (or a concise plain-text version) since our server deterministically builds the final formatted email from "email_parts".
    - For an outreach item, respond naturally to the recruiter message's instructions and context.
 7. Human readability is mandatory:
    - Write like a thoughtful candidate, not an AI-generated template. Use clear, natural, professional language with varied sentence structure.
@@ -312,7 +304,7 @@ Rules:
 10. When a public resume URL is supplied, include it exactly in every non-null email, LinkedIn, and WhatsApp message draft, with a brief natural lead-in. Do not alter, shorten, or invent the URL.
 
 Return exactly this JSON shape:
-{"is_job_related":true,"recruiter_emails":["email@example.com"],"subject":"subject or null","message":"email body or null","linkedin_message_draft":"message or null","whatsapp_phone":"phone from the candidate list or null","whatsapp_message_draft":"message or null","reason":"one concise sentence"}`;
+{"is_job_related":true,"recruiter_emails":["email@example.com"],"subject":"subject or null","email_parts":{"salutation":"Hi Name,","intro":"...","paragraphs":["..."],"closing":"...","references":["Resume: https://..."],"signature":{"signoff":"Best regards,","name":"Full Name","designation":"Current Role","contact":"phone | email"}},"message":null,"linkedin_message_draft":"message or null","whatsapp_phone":"phone from the candidate list or null","whatsapp_message_draft":"message or null","reason":"one concise sentence"}`;
 }
 
 async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
@@ -402,9 +394,14 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
         return `${formatted}\n\nMy public resume: ${publicResumeUrl}`;
     };
 
+    const structuredMessage = result.email_parts
+        ? formatStructuredEmail(result.email_parts, { publicResumeUrl, resumeSummary })
+        : '';
+    const finalMessage = structuredMessage || appendPublicResumeUrl(result.message);
+
     return {
         ...result,
-        message: appendPublicResumeUrl(result.message),
+        message: finalMessage || null,
         linkedin_message_draft: appendPublicResumeUrl(result.linkedin_message_draft),
         whatsapp_phone: selectedPhone,
         whatsapp_message_draft: selectedPhone ? appendPublicResumeUrl(result.whatsapp_message_draft) : null,
@@ -442,9 +439,14 @@ async function processAiParsingJob({ itemId }) {
         ?? result.isJobRelated
         ?? result.job_related
         ?? result.is_job;
+    const hasStructuredDraft = Boolean(
+        result.email_parts
+        && typeof result.email_parts === 'object'
+        && (result.email_parts.intro || (Array.isArray(result.email_parts.paragraphs) && result.email_parts.paragraphs.length > 0))
+    );
     const hasGeneratedDraft = Boolean(
         typeof result.subject === 'string' && result.subject.trim()
-        && typeof result.message === 'string' && result.message.trim()
+        && ((typeof result.message === 'string' && result.message.trim()) || hasStructuredDraft)
     );
     const isJobRelated = item.item_type === 'outreach' || item.item_type === 'job'
         ? true
