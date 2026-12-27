@@ -326,12 +326,13 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
     });
 
     const userParams = aiConfig.generationParams || {};
+    const defaultMaxTokens = aiConfig.provider === 'openrouter' ? 2400 : 1400;
     let completion;
     try {
         completion = await generateAiCompletionWithUsage({
             config: aiConfig,
             prompt,
-            maxTokens: userParams.maxTokens ?? 1400,
+            maxTokens: userParams.maxTokens ?? defaultMaxTokens,
             temperature: userParams.temperature ?? 0.1,
             topP: userParams.topP,
             topK: userParams.topK,

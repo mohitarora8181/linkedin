@@ -276,6 +276,13 @@ async function callOpenAiCompatible({
         if (reasoningFormat) body.reasoning_format = reasoningFormat;
     } else if (providerLabel === 'openai' && isOpenAiReasoningModel(model) && reasoningEffort) {
         body.reasoning_effort = reasoningEffort;
+    } else if (providerLabel === 'openrouter') {
+        // Ask OpenRouter to cap reasoning tokens and keep internal thinking out of content
+        // so reasoning models don't exhaust max_tokens before producing the final JSON.
+        body.reasoning = {
+            effort: reasoningEffort || 'low',
+            exclude: true
+        };
     }
 
     const headers = {
@@ -316,9 +323,31 @@ async function callOpenAiCompatible({
         });
     }
 
+    const choice = payload?.choices?.[0];
+    const messageContent = extractTextFromContentField(choice?.message?.content);
+    const hasReasoningOnly = !messageContent.trim()
+        && Boolean(choice?.message?.reasoning || choice?.message?.reasoning_content);
+
+    if (hasReasoningOnly && choice?.finish_reason === 'length') {
+        throw new HttpError(
+            502,
+            `${providerLabel} hit maxTokens (${maxTokens}) while reasoning before producing the final JSON. Increase Max Tokens in Advanced model settings or choose a non-reasoning model.`,
+            {
+                provider: providerLabel,
+                model,
+                finishReason: choice.finish_reason,
+                maxTokens
+            }
+        );
+    }
+
     const text = extractTextFromPayload(providerLabel, payload);
     if (!text) {
-        throw new HttpError(502, `${providerLabel} returned empty content.`, { provider: providerLabel, model });
+        throw new HttpError(502, `${providerLabel} returned empty content.`, {
+            provider: providerLabel,
+            model,
+            finishReason: choice?.finish_reason || null
+        });
     }
     return { text, usage: normalizeUsage(providerLabel, payload) };
 }
