@@ -1,4 +1,4 @@
-const { rabbitMqAiQueue } = require('../config/env');
+const { aiConsumerIntervalMs, rabbitMqAiQueue } = require('../config/env');
 const { createChannel, onReconnect } = require('../config/rabbitmq');
 const { markAiFailed, processAiParsingJob } = require('../services/ai.service');
 const { initializeDatabase } = require('../config/database');
@@ -6,6 +6,23 @@ const logger = require('../utils/logger');
 
 let workerChannel = null;
 let isConsuming = false;
+let lastJobCompletedAt = 0;
+
+function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForConsumerRateLimit() {
+    if (!aiConsumerIntervalMs || lastJobCompletedAt === 0) return;
+    const elapsed = Date.now() - lastJobCompletedAt;
+    const remaining = aiConsumerIntervalMs - elapsed;
+    if (remaining > 0) {
+        logger.info(`Throttling AI consumer for ${remaining}ms to respect rate limit`, {
+            intervalMs: aiConsumerIntervalMs
+        });
+        await delay(remaining);
+    }
+}
 
 async function handleMessage(channel, message) {
     if (!message) return;
@@ -19,10 +36,13 @@ async function handleMessage(channel, message) {
             throw new Error('AI queue message is missing itemId');
         }
 
+        await waitForConsumerRateLimit();
         await processAiParsingJob({ itemId: job.itemId });
+        lastJobCompletedAt = Date.now();
         channel.ack(message);
         logger.info(`Successfully completed AI parsing job for item ${job.itemId}`);
     } catch (error) {
+        lastJobCompletedAt = Date.now();
         logger.error('Failed to process Groq AI parsing job', error, { job });
 
         if (job?.itemId) {

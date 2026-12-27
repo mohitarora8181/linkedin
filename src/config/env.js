@@ -35,6 +35,7 @@ const env = {
     geminiKey: process.env.GEMINI_API_KEY,
     geminiModel: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
     scrapeConcurrency: parseInt(process.env.SCRAPE_CONCURRENCY || '3', 10),
+    aiConsumerIntervalMs: Math.max(0, parseInt(process.env.AI_CONSUMER_INTERVAL_MS || '5000', 10) || 0),
     enableScrapeWorker: !isServerless && process.env.ENABLE_SCRAPE_WORKER !== 'false',
     enableAiWorker: !isServerless && process.env.ENABLE_AI_WORKER !== 'false',
     enableGmailWorker: !isServerless && process.env.ENABLE_GMAIL_WORKER !== 'false',
