@@ -2,6 +2,7 @@ const { getDatabase } = require('../config/database');
 const { mapItem, mapProfile, serializeJson } = require('../utils/database');
 const logger = require('../utils/logger');
 const { formatEmailBody, formatStructuredEmail } = require('../utils/email-format');
+const { buildDraftRepairPrompt, validateDraftResponse } = require('../utils/draft-validator');
 const { parseJsonFromText } = require('../utils/json-parse');
 const { queueAutoEmailForItem } = require('./gmail.service');
 const { createBulkEmailBatchFromDraft } = require('./bulk-email.service');
@@ -322,58 +323,130 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
 
     const userParams = aiConfig.generationParams || {};
     const defaultMaxTokens = aiConfig.provider === 'openrouter' ? 4096 : 1400;
-    let completion;
-    try {
-        completion = await generateAiCompletionWithUsage({
-            config: aiConfig,
-            prompt,
-            maxTokens: userParams.maxTokens ?? defaultMaxTokens,
-            temperature: userParams.temperature ?? 0.1,
-            topP: userParams.topP,
-            topK: userParams.topK,
-            reasoningEffort: userParams.reasoningEffort ?? 'low',
-            reasoningFormat: 'hidden',
-            responseFormat: userParams.responseFormat ?? 'auto'
+    const hasBulkEmailRecipients = item.item_type === 'post' && emailCandidates.length >= 5;
+    const maxAttempts = 2;
+
+    let currentPrompt = prompt;
+    let completion = null;
+    let result = null;
+    let lastValidation = null;
+    let lastParseError = null;
+    const totalUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+            completion = await generateAiCompletionWithUsage({
+                config: aiConfig,
+                prompt: currentPrompt,
+                maxTokens: userParams.maxTokens ?? defaultMaxTokens,
+                temperature: userParams.temperature ?? 0.1,
+                topP: userParams.topP,
+                topK: userParams.topK,
+                reasoningEffort: userParams.reasoningEffort ?? 'low',
+                reasoningFormat: 'hidden',
+                responseFormat: userParams.responseFormat ?? 'auto'
+            });
+        } catch (error) {
+            if (attempt > 1 && result) {
+                logger.warn(`AI draft repair retry failed for item ${item.id}; keeping initial partial response`, {
+                    source: aiConfig.source,
+                    provider: aiConfig.provider,
+                    model: aiConfig.model,
+                    error: error?.message
+                });
+                break;
+            }
+            logger.error(
+                `AI mail generation failed for item ${item.id}`,
+                error,
+                {
+                    source: aiConfig.source,
+                    provider: aiConfig.provider,
+                    model: aiConfig.model,
+                    configId: aiConfig.configId,
+                    details: error?.details || null
+                }
+            );
+            throw error;
+        }
+
+        const usage = completion.usage || {};
+        totalUsage.promptTokens += Number(usage.promptTokens || 0);
+        totalUsage.completionTokens += Number(usage.completionTokens || 0);
+        totalUsage.totalTokens += Number(usage.totalTokens || 0);
+
+        await recordAiUsage({
+            userId: item.user_id,
+            itemId: item.id,
+            configId: aiConfig.configId,
+            source: aiConfig.source,
+            provider: aiConfig.provider,
+            model: aiConfig.model,
+            operation: attempt === 1 ? 'draft_generation' : 'draft_repair',
+            usage: completion.usage
         });
-    } catch (error) {
-        logger.error(
-            `AI mail generation failed for item ${item.id}`,
-            error,
-            {
+
+        let parsedAttempt;
+        try {
+            parsedAttempt = parseJsonFromText(completion.text);
+            lastParseError = null;
+        } catch (parseError) {
+            lastParseError = parseError;
+            logger.warn(`AI response was not valid JSON for item ${item.id} (attempt ${attempt}/${maxAttempts})`, {
                 source: aiConfig.source,
                 provider: aiConfig.provider,
                 model: aiConfig.model,
                 configId: aiConfig.configId,
-                details: error?.details || null
+                responseLength: String(completion.text || '').length,
+                responsePreview: String(completion.text || '').slice(0, 500)
+            });
+
+            if (attempt < maxAttempts) {
+                currentPrompt = buildDraftRepairPrompt({
+                    originalPrompt: prompt,
+                    previousResponseText: completion.text,
+                    missingKeys: [],
+                    parseErrorMessage: parseError.message
+                });
+                continue;
             }
-        );
-        throw error;
-    }
+            if (!result) throw parseError;
+            break;
+        }
 
-    await recordAiUsage({
-        userId: item.user_id,
-        itemId: item.id,
-        configId: aiConfig.configId,
-        source: aiConfig.source,
-        provider: aiConfig.provider,
-        model: aiConfig.model,
-        operation: 'draft_generation',
-        usage: completion.usage
-    });
+        const validation = validateDraftResponse(parsedAttempt, {
+            itemType: item.item_type,
+            hasBulkEmailRecipients
+        });
 
-    let result;
-    try {
-        result = parseJsonFromText(completion.text);
-    } catch (parseError) {
-        logger.error(`AI response was not valid JSON for item ${item.id}`, parseError, {
+        if (!result || !lastValidation || validation.missingKeys.length <= lastValidation.missingKeys.length) {
+            result = parsedAttempt;
+            lastValidation = validation;
+        }
+
+        if (validation.valid) {
+            break;
+        }
+
+        logger.warn(`AI draft missing required keys for item ${item.id} (attempt ${attempt}/${maxAttempts})`, {
             source: aiConfig.source,
             provider: aiConfig.provider,
             model: aiConfig.model,
             configId: aiConfig.configId,
-            responseLength: String(completion.text || '').length,
-            responsePreview: String(completion.text || '').slice(0, 500)
+            missingKeys: validation.missingKeys
         });
-        throw parseError;
+
+        if (attempt < maxAttempts) {
+            currentPrompt = buildDraftRepairPrompt({
+                originalPrompt: prompt,
+                previousResponseText: completion.text,
+                missingKeys: validation.missingKeys
+            });
+        }
+    }
+
+    if (!result) {
+        throw lastParseError || new Error('AI provider returned non-JSON mail content.');
     }
     const allowedEmails = new Set(emailCandidates.map((candidate) => candidate.email));
     const selectedEmails = Array.isArray(result.recruiter_emails) ? result.recruiter_emails : [];
@@ -412,7 +485,8 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
             provider: aiConfig.provider,
             model: aiConfig.model,
             config_id: aiConfig.configId,
-            usage: completion.usage
+            usage: totalUsage,
+            repair_missing_keys: lastValidation?.missingKeys || []
         }
     };
 }
