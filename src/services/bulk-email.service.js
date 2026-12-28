@@ -621,6 +621,71 @@ async function getBulkEmailBatches({ userId }) {
     }));
 }
 
+async function getBulkEmailBatchDetails({ batchId, userId }) {
+    const db = getDatabase();
+    const [summaryRows] = await db.execute(
+        `SELECT batch_id, MIN(created_at) AS created_at, COUNT(*) AS total_count,
+         SUM(email_sent = TRUE) AS sent_count,
+         SUM(status = 'preparing') AS preparing_count,
+         SUM(status IN ('queued', 'sending', 'pause_requested', 'paused')) AS pending_count,
+         SUM(status = 'paused') AS paused_count,
+         SUM(status = 'pause_requested') AS pausing_count,
+         SUM(status = 'queued' AND available_at > CURRENT_TIMESTAMP(3)) AS scheduled_count,
+         MIN(CASE WHEN status = 'queued' AND available_at > CURRENT_TIMESTAMP(3) THEN available_at END) AS scheduled_at,
+         SUM(status = 'failed') AS failed_count,
+         MAX(subject) AS subject,
+         MAX(body_template) AS body_template
+         FROM bulk_email_processor
+         WHERE batch_id = ? AND user_id = ?
+         GROUP BY batch_id`,
+        [batchId, userId]
+    );
+
+    const summary = summaryRows[0];
+    if (!summary) {
+        throw new HttpError(404, 'Bulk email batch not found.');
+    }
+
+    const [detailRows] = await db.execute(
+        `SELECT id, email_to, status, email_sent, email_sent_at, error_message,
+                available_at, created_at, updated_at
+         FROM bulk_email_processor
+         WHERE batch_id = ? AND user_id = ?
+         ORDER BY created_at ASC
+         LIMIT ?`,
+        [batchId, userId, MAX_ROWS]
+    );
+
+    return {
+        batch: {
+            batchId: summary.batch_id,
+            createdAt: formatDateDDMMYYYY(summary.created_at),
+            totalCount: Number(summary.total_count),
+            sentCount: Number(summary.sent_count || 0),
+            preparingCount: Number(summary.preparing_count || 0),
+            pendingCount: Number(summary.pending_count || 0),
+            pausedCount: Number(summary.paused_count || 0),
+            pausingCount: Number(summary.pausing_count || 0),
+            scheduledCount: Number(summary.scheduled_count || 0),
+            scheduledAt: toIsoTimestamp(summary.scheduled_at),
+            failedCount: Number(summary.failed_count || 0),
+            subject: summary.subject || null,
+            bodyTemplate: summary.body_template || null
+        },
+        rows: detailRows.map((row) => ({
+            id: row.id,
+            emailTo: row.email_to,
+            status: row.status,
+            emailSent: Boolean(row.email_sent),
+            emailSentAt: toIsoTimestamp(row.email_sent_at),
+            errorMessage: row.error_message || null,
+            availableAt: toIsoTimestamp(row.available_at),
+            createdAt: toIsoTimestamp(row.created_at),
+            updatedAt: toIsoTimestamp(row.updated_at)
+        }))
+    };
+}
+
 async function setBulkEmailBatchPaused({ batchId, userId, paused }) {
     const db = getDatabase();
     const [result] = await db.execute(
@@ -925,6 +990,7 @@ module.exports = {
     createBulkEmailBatchFromDraft,
     formatDateDDMMYYYY,
     generateEmailTemplate,
+    getBulkEmailBatchDetails,
     getBulkEmailBatches,
     setBulkEmailBatchPaused,
     prepareBatch,

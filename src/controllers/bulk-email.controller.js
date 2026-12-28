@@ -1,5 +1,6 @@
 const {
     createBulkEmailBatch,
+    getBulkEmailBatchDetails,
     getBulkEmailBatches,
     previewBulkEmailFile,
     setBulkEmailBatchPaused
@@ -42,6 +43,18 @@ async function listBatches(req, res, next) {
     }
 }
 
+async function getBatchDetails(req, res, next) {
+    try {
+        const result = await getBulkEmailBatchDetails({
+            batchId: req.params.batchId,
+            userId: req.user.id
+        });
+        return res.json({ success: true, ...result });
+    } catch (error) {
+        return next(error);
+    }
+}
+
 async function updateBatchPause(req, res, next, paused) {
     try {
         const result = await setBulkEmailBatchPaused({
@@ -63,4 +76,4 @@ function resumeBatch(req, res, next) {
     return updateBatchPause(req, res, next, false);
 }
 
-module.exports = { createBatch, listBatches, pauseBatch, previewFile, resumeBatch };
+module.exports = { createBatch, getBatchDetails, listBatches, pauseBatch, previewFile, resumeBatch };
