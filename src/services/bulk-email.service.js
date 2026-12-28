@@ -1,7 +1,8 @@
 const ExcelJS = require('exceljs');
 const dns = require('node:dns').promises;
 const { Readable } = require('node:stream');
-const { groqApiKey, groqModel } = require('../config/env');
+const { groqModel } = require('../config/env');
+const { selectNextGroqKey, recordGroqKeyOutcome } = require('./groq-pool.service');
 const { getDatabase } = require('../config/database');
 const { sendGmailMessage } = require('./gmail.service');
 const { publishBulkEmailJob } = require('./queue.service');
@@ -262,7 +263,7 @@ async function previewBulkEmailFile({ file }) {
 }
 
 async function generateEmailTemplate({ sampleRows, resumeSummary, columnMapping, publicResumeUrl, retrying = false }) {
-    if (!groqApiKey) throw new HttpError(500, 'Groq API key is not configured.');
+    const selectedGroqKey = await selectNextGroqKey();
     const templateHeaders = [
         columnMapping.hrNameColumn,
         columnMapping.jobRoleColumn,
@@ -307,7 +308,7 @@ Both fields must be non-empty.${retrying ? '\nThis is a retry: return the exact 
         : { type: 'json_object' };
     const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${groqApiKey}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${selectedGroqKey.apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
             model: groqModel,
             max_completion_tokens: 1600,
@@ -318,8 +319,18 @@ Both fields must be non-empty.${retrying ? '\nThis is a retry: return the exact 
     });
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
+        await recordGroqKeyOutcome({
+            keyFingerprint: selectedGroqKey.keyFingerprint,
+            success: false,
+            status: response.status,
+            errorMessage: payload?.error?.message || 'Bulk email template generation failed.'
+        });
         throw new HttpError(502, payload?.error?.message || 'Bulk email template generation failed.');
     }
+    await recordGroqKeyOutcome({
+        keyFingerprint: selectedGroqKey.keyFingerprint,
+        success: true
+    });
     const choice = payload?.choices?.[0];
     const template = parseTemplateResponse(choice?.message?.content);
     if (!template || typeof template !== 'object' || Array.isArray(template)) {

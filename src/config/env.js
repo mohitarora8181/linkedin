@@ -2,6 +2,23 @@ require('dotenv').config();
 
 const isServerless = Boolean(process.env.VERCEL);
 
+function parseCommaSeparatedKeys(...values) {
+    const seen = new Set();
+    const keys = [];
+    for (const raw of values) {
+        for (const part of String(raw || '').split(',')) {
+            const trimmed = part.trim();
+            if (trimmed && !seen.has(trimmed)) {
+                seen.add(trimmed);
+                keys.push(trimmed);
+            }
+        }
+    }
+    return keys;
+}
+
+const groqApiKeys = parseCommaSeparatedKeys(process.env.GROQ_API_KEYS, process.env.GROQ_API_KEY);
+
 const env = {
     nodeEnv: process.env.NODE_ENV || 'development',
     port: process.env.PORT || 3000,
@@ -30,7 +47,8 @@ const env = {
     googleOauthWebSuccessUrls: (process.env.GOOGLE_OAUTH_WEB_SUCCESS_URLS || '').split(',').map((value) => value.trim()).filter(Boolean),
     gmailTokenEncryptionKey: process.env.GMAIL_TOKEN_ENCRYPTION_KEY,
     jwtSecret: process.env.JWT_SECRET,
-    groqApiKey: process.env.GROQ_API_KEY,
+    groqApiKey: groqApiKeys[0] || '',
+    groqApiKeys,
     groqModel: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
     geminiKey: process.env.GEMINI_API_KEY,
     geminiModel: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
@@ -55,11 +73,13 @@ function validateEnv() {
         'GOOGLE_GMAIL_REDIRECT_URI',
         'GMAIL_TOKEN_ENCRYPTION_KEY',
         'JWT_SECRET',
-        'GEMINI_API_KEY',
-        'GROQ_API_KEY'
+        'GEMINI_API_KEY'
     ];
 
     const missing = required.filter((key) => !process.env[key]);
+    if (groqApiKeys.length === 0) {
+        missing.push('GROQ_API_KEYS (or GROQ_API_KEY)');
+    }
     if (missing.length > 0) {
         console.error(`[env:error] Missing required environment variables: ${missing.join(', ')}`);
     }

@@ -1,10 +1,11 @@
 const { createHash } = require('crypto');
-const { groqApiKey, groqModel } = require('../config/env');
+const { groqModel } = require('../config/env');
 const { getDatabase } = require('../config/database');
 const { newId } = require('../utils/database');
 const { HttpError } = require('../utils/http-error');
 const { decryptSecret, encryptSecret } = require('../utils/secret');
 const { PROVIDER_MAP, SUPPORTED_PROVIDERS, normalizeBaseUrl } = require('./ai-provider.service');
+const { selectNextGroqKey } = require('./groq-pool.service');
 
 const BYOK_CONSENT_VERSION = 'v1';
 
@@ -377,18 +378,19 @@ async function deleteUserAiConfig({ userId, configId }) {
     return listUserAiConfigs({ userId });
 }
 
-function resolvePlatformDefaultConfig() {
-    if (!groqApiKey) {
-        throw new HttpError(500, 'Groq API key is not configured.');
-    }
+async function resolvePlatformDefaultConfig() {
+    const selected = await selectNextGroqKey();
     return {
         source: 'platform',
         configId: null,
-        label: 'Platform Default',
+        label: `Platform Default (#${selected.accountIndex + 1}/${selected.totalAccounts})`,
         provider: 'groq',
         model: groqModel,
         baseUrl: null,
-        apiKey: groqApiKey
+        apiKey: selected.apiKey,
+        keyFingerprint: selected.keyFingerprint,
+        accountIndex: selected.accountIndex,
+        totalAccounts: selected.totalAccounts
     };
 }
 

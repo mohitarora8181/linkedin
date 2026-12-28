@@ -10,6 +10,7 @@ const { getPublicResumeUrl } = require('./profile.service');
 const { resolveAiConfigForUser } = require('./ai-config.service');
 const { generateAiCompletionWithUsage } = require('./ai-provider.service');
 const { recordAiUsage } = require('./ai-usage.service');
+const { recordGroqKeyOutcome } = require('./groq-pool.service');
 
 const MAX_EMAIL_CANDIDATES_FOR_PROMPT = 100;
 
@@ -347,6 +348,14 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
                 responseFormat: userParams.responseFormat ?? 'auto'
             });
         } catch (error) {
+            if (aiConfig.source === 'platform' && aiConfig.keyFingerprint) {
+                await recordGroqKeyOutcome({
+                    keyFingerprint: aiConfig.keyFingerprint,
+                    success: false,
+                    status: error?.details?.status || error?.status || null,
+                    errorMessage: error?.message
+                });
+            }
             if (attempt > 1 && result) {
                 logger.warn(`AI draft repair retry failed for item ${item.id}; keeping initial partial response`, {
                     source: aiConfig.source,
@@ -374,6 +383,13 @@ async function callGroqForMail({ item, resumeSummary, publicResumeUrl }) {
         totalUsage.promptTokens += Number(usage.promptTokens || 0);
         totalUsage.completionTokens += Number(usage.completionTokens || 0);
         totalUsage.totalTokens += Number(usage.totalTokens || 0);
+
+        if (aiConfig.source === 'platform' && aiConfig.keyFingerprint) {
+            await recordGroqKeyOutcome({
+                keyFingerprint: aiConfig.keyFingerprint,
+                success: true
+            });
+        }
 
         await recordAiUsage({
             userId: item.user_id,
