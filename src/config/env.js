@@ -33,6 +33,7 @@ const env = {
     rabbitMqGmailQueue: process.env.RABBITMQ_GMAIL_QUEUE || 'linkerin.gmail.send',
     rabbitMqBulkEmailQueue: process.env.RABBITMQ_BULK_EMAIL_QUEUE || 'bulk_email_processor',
     rabbitMqUrl: process.env.RABBITMQ_URL,
+    redisUrl: process.env.REDIS_URL || '',
     mysqlHost: process.env.MYSQL_HOST,
     mysqlPort: parseInt(process.env.MYSQL_PORT || '3306', 10),
     mysqlDatabase: process.env.MYSQL_DATABASE,

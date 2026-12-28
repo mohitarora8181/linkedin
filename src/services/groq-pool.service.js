@@ -1,11 +1,16 @@
 const { createHash } = require('crypto');
 const { groqApiKeys } = require('../config/env');
-const { getDatabase } = require('../config/database');
+const { getRedisClient } = require('../config/redis');
 const { HttpError } = require('../utils/http-error');
 const logger = require('../utils/logger');
 
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
+const REDIS_KEY_PREFIX = 'linkerin:groq:key:';
 const inMemoryStats = new Map();
+
+function redisKeyFor(keyFingerprint) {
+    return `${REDIS_KEY_PREFIX}${keyFingerprint}`;
+}
 
 function parseGroqKeys(...values) {
     const seen = new Set();
@@ -47,9 +52,9 @@ function pickLeastUsedKey(entries, statsByFingerprint = new Map(), nowMs = Date.
 
     const enriched = entries.map((entry) => {
         const stat = statsByFingerprint.get(entry.keyFingerprint) || {};
-        const cooldownMs = stat.cooldownUntil ? new Date(stat.cooldownUntil).getTime() : 0;
+        const cooldownMs = stat.cooldownUntil ? Number(new Date(stat.cooldownUntil).getTime()) : 0;
         const isCoolingDown = Number.isFinite(cooldownMs) && cooldownMs > nowMs;
-        const lastUsedMs = stat.lastUsedAt ? new Date(stat.lastUsedAt).getTime() : 0;
+        const lastUsedMs = stat.lastUsedAt ? Number(new Date(stat.lastUsedAt).getTime()) : 0;
         return {
             ...entry,
             requestCount: Number(stat.requestCount || 0),
@@ -86,12 +91,38 @@ function pickLeastUsedKey(entries, statsByFingerprint = new Map(), nowMs = Date.
 }
 
 function bumpInMemoryCount(keyFingerprint) {
-    const prev = inMemoryStats.get(keyFingerprint) || { requestCount: 0, lastUsedAt: null, cooldownUntil: null };
+    const prev = inMemoryStats.get(keyFingerprint) || {
+        requestCount: 0,
+        successCount: 0,
+        errorCount: 0,
+        lastUsedAt: null,
+        cooldownUntil: null,
+        lastErrorAt: null
+    };
     inMemoryStats.set(keyFingerprint, {
         ...prev,
         requestCount: prev.requestCount + 1,
         lastUsedAt: new Date().toISOString()
     });
+}
+
+async function readRedisStatsMap(redis, entries) {
+    const map = new Map();
+    const results = await Promise.all(
+        entries.map((entry) => redis.hGetAll(redisKeyFor(entry.keyFingerprint)))
+    );
+    entries.forEach((entry, index) => {
+        const hash = results[index] || {};
+        map.set(entry.keyFingerprint, {
+            requestCount: Number(hash.request_count || 0),
+            successCount: Number(hash.success_count || 0),
+            errorCount: Number(hash.error_count || 0),
+            lastUsedAt: hash.last_used_at || null,
+            cooldownUntil: hash.cooldown_until || null,
+            lastErrorAt: hash.last_error_at || null
+        });
+    });
+    return map;
 }
 
 async function selectNextGroqKey(keysOverride) {
@@ -100,64 +131,44 @@ async function selectNextGroqKey(keysOverride) {
         throw new HttpError(500, 'GROQ_API_KEYS (or GROQ_API_KEY) is not configured.');
     }
 
-    // Fast path when only one key is configured (still records counts safely in DB).
-    const fingerprints = entries.map((entry) => entry.keyFingerprint);
-
     try {
-        const db = getDatabase();
-        for (const entry of entries) {
-            await db.execute(
-                `INSERT IGNORE INTO linkerin_groq_key_stats
-                 (key_fingerprint, key_hint, account_index)
-                 VALUES (?, ?, ?)`,
-                [entry.keyFingerprint, entry.keyHint, entry.accountIndex]
-            );
+        const redis = await getRedisClient();
+        if (!redis) {
+            const chosen = pickLeastUsedKey(entries, inMemoryStats);
+            bumpInMemoryCount(chosen.keyFingerprint);
+            logger.info('Selected Groq account key from in-memory pool', {
+                accountIndex: chosen.accountIndex,
+                totalAccounts: chosen.totalAccounts,
+                keyHint: chosen.keyHint,
+                previousRequests: chosen.requestCount
+            });
+            return { ...chosen, requestCount: chosen.requestCount + 1 };
         }
 
-        const placeholders = fingerprints.map(() => '?').join(', ');
-        const [rows] = await db.execute(
-            `SELECT key_fingerprint, request_count, last_used_at, cooldown_until
-             FROM linkerin_groq_key_stats
-             WHERE key_fingerprint IN (${placeholders})`,
-            fingerprints
-        );
-
-        const statsByFingerprint = new Map(
-            rows.map((row) => [
-                row.key_fingerprint,
-                {
-                    requestCount: Number(row.request_count || 0),
-                    lastUsedAt: row.last_used_at,
-                    cooldownUntil: row.cooldown_until
-                }
-            ])
-        );
-
+        const statsByFingerprint = await readRedisStatsMap(redis, entries);
         const chosen = pickLeastUsedKey(entries, statsByFingerprint);
+        const redisKey = redisKeyFor(chosen.keyFingerprint);
+        const nowIso = new Date().toISOString();
 
-        await db.execute(
-            `UPDATE linkerin_groq_key_stats
-             SET request_count = request_count + 1,
-                 account_index = ?,
-                 key_hint = ?,
-                 last_used_at = CURRENT_TIMESTAMP(3),
-                 updated_at = CURRENT_TIMESTAMP(3)
-             WHERE key_fingerprint = ?`,
-            [chosen.accountIndex, chosen.keyHint, chosen.keyFingerprint]
-        );
+        const nextCount = await redis.hIncrBy(redisKey, 'request_count', 1);
+        await redis.hSet(redisKey, {
+            key_hint: chosen.keyHint,
+            account_index: String(chosen.accountIndex),
+            last_used_at: nowIso
+        });
 
         bumpInMemoryCount(chosen.keyFingerprint);
 
-        logger.info('Selected Groq account key from pool', {
+        logger.info('Selected Groq account key from Redis pool', {
             accountIndex: chosen.accountIndex,
             totalAccounts: chosen.totalAccounts,
             keyHint: chosen.keyHint,
-            previousRequests: chosen.requestCount
+            requestCount: nextCount
         });
 
         return {
             ...chosen,
-            requestCount: chosen.requestCount + 1
+            requestCount: Number(nextCount)
         };
     } catch (error) {
         logger.warn('Falling back to in-memory Groq key load balancing', {
@@ -183,40 +194,46 @@ async function recordGroqKeyOutcome({
     if (!keyFingerprint) return;
 
     const isRateLimit = Number(status) === 429 || /rate limit|too many requests|429/i.test(String(errorMessage || ''));
-    const nextCooldown = isRateLimit ? new Date(Date.now() + cooldownMs) : null;
+    const nowIso = new Date().toISOString();
+    const nextCooldownIso = isRateLimit ? new Date(Date.now() + cooldownMs).toISOString() : null;
 
-    const prev = inMemoryStats.get(keyFingerprint) || { requestCount: 0, lastUsedAt: null, cooldownUntil: null };
-    if (isRateLimit) {
-        inMemoryStats.set(keyFingerprint, { ...prev, cooldownUntil: nextCooldown.toISOString() });
-    } else if (success && prev.cooldownUntil) {
-        inMemoryStats.set(keyFingerprint, { ...prev, cooldownUntil: null });
-    }
+    const prev = inMemoryStats.get(keyFingerprint) || {
+        requestCount: 0,
+        successCount: 0,
+        errorCount: 0,
+        lastUsedAt: null,
+        cooldownUntil: null,
+        lastErrorAt: null
+    };
+    inMemoryStats.set(keyFingerprint, {
+        ...prev,
+        successCount: prev.successCount + (success ? 1 : 0),
+        errorCount: prev.errorCount + (success ? 0 : 1),
+        cooldownUntil: isRateLimit ? nextCooldownIso : (success ? null : prev.cooldownUntil),
+        lastErrorAt: success ? prev.lastErrorAt : nowIso
+    });
 
     try {
-        const db = getDatabase();
+        const redis = await getRedisClient();
+        if (!redis) return;
+
+        const redisKey = redisKeyFor(keyFingerprint);
         if (success) {
-            await db.execute(
-                `UPDATE linkerin_groq_key_stats
-                 SET success_count = success_count + 1,
-                     cooldown_until = NULL,
-                     updated_at = CURRENT_TIMESTAMP(3)
-                 WHERE key_fingerprint = ?`,
-                [keyFingerprint]
-            );
+            await redis.hIncrBy(redisKey, 'success_count', 1);
+            await redis.hDel(redisKey, 'cooldown_until');
         } else {
-            await db.execute(
-                `UPDATE linkerin_groq_key_stats
-                 SET error_count = error_count + 1,
-                     last_error_at = CURRENT_TIMESTAMP(3),
-                     last_error_message = ?,
-                     cooldown_until = COALESCE(?, cooldown_until),
-                     updated_at = CURRENT_TIMESTAMP(3)
-                 WHERE key_fingerprint = ?`,
-                [String(errorMessage || 'Groq request failed').slice(0, 500), nextCooldown, keyFingerprint]
-            );
+            await redis.hIncrBy(redisKey, 'error_count', 1);
+            const fields = {
+                last_error_at: nowIso,
+                last_error_message: String(errorMessage || 'Groq request failed').slice(0, 500)
+            };
+            if (nextCooldownIso) {
+                fields.cooldown_until = nextCooldownIso;
+            }
+            await redis.hSet(redisKey, fields);
         }
     } catch (error) {
-        logger.warn('Failed to update Groq key pool outcome', {
+        logger.warn('Failed to update Groq key pool outcome in Redis', {
             error: error?.message,
             keyFingerprint: keyFingerprint.slice(0, 8)
         });
@@ -226,32 +243,40 @@ async function recordGroqKeyOutcome({
 async function getGroqPoolStats() {
     const entries = buildKeyEntries(groqApiKeys);
     if (entries.length === 0) {
-        return { totalAccounts: 0, accounts: [] };
+        return { totalAccounts: 0, store: 'none', accounts: [] };
     }
 
-    const fingerprints = entries.map((entry) => entry.keyFingerprint);
-    const placeholders = fingerprints.map(() => '?').join(', ');
-    const [rows] = await getDatabase().execute(
-        `SELECT key_fingerprint, key_hint, account_index, request_count, success_count, error_count,
-                cooldown_until, last_used_at, last_error_at
-         FROM linkerin_groq_key_stats
-         WHERE key_fingerprint IN (${placeholders})
-         ORDER BY account_index ASC`,
-        fingerprints
-    );
+    let store = 'memory';
+    let statsMap = inMemoryStats;
+
+    try {
+        const redis = await getRedisClient();
+        if (redis) {
+            statsMap = await readRedisStatsMap(redis, entries);
+            store = 'redis';
+        }
+    } catch (error) {
+        logger.warn('Failed to read Groq key stats from Redis; using in-memory stats', {
+            error: error?.message
+        });
+    }
 
     return {
         totalAccounts: entries.length,
-        accounts: rows.map((row) => ({
-            accountIndex: Number(row.account_index),
-            keyHint: row.key_hint,
-            requestCount: Number(row.request_count || 0),
-            successCount: Number(row.success_count || 0),
-            errorCount: Number(row.error_count || 0),
-            cooldownUntil: row.cooldown_until || null,
-            lastUsedAt: row.last_used_at || null,
-            lastErrorAt: row.last_error_at || null
-        }))
+        store,
+        accounts: entries.map((entry) => {
+            const stat = statsMap.get(entry.keyFingerprint) || {};
+            return {
+                accountIndex: entry.accountIndex,
+                keyHint: entry.keyHint,
+                requestCount: Number(stat.requestCount || 0),
+                successCount: Number(stat.successCount || 0),
+                errorCount: Number(stat.errorCount || 0),
+                cooldownUntil: stat.cooldownUntil || null,
+                lastUsedAt: stat.lastUsedAt || null,
+                lastErrorAt: stat.lastErrorAt || null
+            };
+        })
     };
 }
 

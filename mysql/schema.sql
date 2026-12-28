@@ -153,18 +153,3 @@ CREATE TABLE IF NOT EXISTS linkerin_ai_usage_logs (
     KEY ai_usage_logs_user_created_idx (user_id, created_at DESC),
     KEY ai_usage_logs_user_source_idx (user_id, source, created_at DESC)
 );
-
-CREATE TABLE IF NOT EXISTS linkerin_groq_key_stats (
-    key_fingerprint CHAR(64) PRIMARY KEY,
-    key_hint VARCHAR(32) NOT NULL,
-    account_index INT UNSIGNED NOT NULL,
-    request_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
-    success_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
-    error_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
-    cooldown_until DATETIME(3) NULL,
-    last_used_at DATETIME(3) NULL,
-    last_error_at DATETIME(3) NULL,
-    last_error_message TEXT NULL,
-    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-    KEY groq_key_stats_load_idx (request_count ASC, last_used_at ASC)
-);
