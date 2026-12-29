@@ -80,18 +80,7 @@ async function handleMessage(channel, message) {
             return;
         }
 
-        // 2. Extract optional Google Form link (recursively resolving LinkedIn short URLs)
-        let googleFormLink = null;
-        try {
-            googleFormLink = await findGoogleFormLinkInContent(content);
-            if (googleFormLink) {
-                logger.info(`Detected Google Form link for item ${itemId}`, { googleFormLink });
-            }
-        } catch (formError) {
-            logger.warn(`Failed to extract Google Form link for item ${itemId}`, { error: formError?.message });
-        }
-
-        // 3. Update database directly
+        // 2. Update database immediately without blocking on short-URL resolution
         const fields = searchableFieldsForItem({ content, itemType: resolvedItemType });
         const hashes = [hashSourceUrl(sourceUrl), hashSourceUrl(resolvedSourceUrl)];
         const placeholders = hashes.map(() => '?').join(', ');
@@ -103,19 +92,34 @@ async function handleMessage(channel, message) {
         await getDatabase().execute(
             `UPDATE linkerin_items SET source_url = ?, source_url_hash = ?, item_type = ?, content = ?,
              is_pending = FALSE, scrape_error = NULL, author_name = ?, post_content = ?, job_title = ?,
-             company_name = ?, location = ?, google_form_link = ?, updated_at = CURRENT_TIMESTAMP(3)
+             company_name = ?, location = ?, updated_at = CURRENT_TIMESTAMP(3)
              WHERE source_url_hash IN (${placeholders}) AND is_pending = TRUE`,
-            [resolvedSourceUrl, hashSourceUrl(resolvedSourceUrl), resolvedItemType, JSON.stringify(content), ...Object.values(fields), googleFormLink, ...hashes]
+            [resolvedSourceUrl, hashSourceUrl(resolvedSourceUrl), resolvedItemType, JSON.stringify(content), ...Object.values(fields), ...hashes]
         );
         logger.info(`Successfully scraped and updated item ${itemId}`);
 
-        // 3. Queue AI job directly
+        // 3. Queue AI job directly & resolve any Google Form link in parallel
         const itemIds = pendingItems.map((pendingItem) => pendingItem.id);
         if (itemIds.length === 0) {
             channel.ack(message);
             return;
         }
         const itemIdPlaceholders = itemIds.map(() => '?').join(', ');
+
+        void findGoogleFormLinkInContent(content)
+            .then(async (googleFormLink) => {
+                if (!googleFormLink) return;
+                await getDatabase().execute(
+                    `UPDATE linkerin_items SET google_form_link = ?, updated_at = CURRENT_TIMESTAMP(3)
+                     WHERE id IN (${itemIdPlaceholders})`,
+                    [googleFormLink, ...itemIds]
+                );
+                logger.info(`Detected and saved Google Form link for item(s) ${itemIds.join(', ')}`, { googleFormLink });
+            })
+            .catch((formError) => {
+                logger.warn(`Failed to extract Google Form link for item ${itemId}`, { error: formError?.message });
+            });
+
         const [updatedItems] = await getDatabase().execute(
             `SELECT * FROM linkerin_items WHERE id IN (${itemIdPlaceholders})`,
             itemIds

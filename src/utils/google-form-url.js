@@ -1,5 +1,5 @@
-const DEFAULT_MAX_HOPS = 6;
-const DEFAULT_TIMEOUT_MS = 5000;
+const DEFAULT_MAX_HOPS = 4;
+const DEFAULT_TIMEOUT_MS = 2500;
 const MAX_CANDIDATE_URLS = 10;
 
 const USER_AGENT =
@@ -258,10 +258,15 @@ async function findGoogleFormLinkInContent(content, options = {}) {
         if (unwrapped && isGoogleFormUrl(unwrapped)) return unwrapped;
     }
 
-    // Recursively follow short/redirect URLs (e.g. lnkd.in, bit.ly, etc.).
-    for (const candidate of candidates.slice(0, MAX_CANDIDATE_URLS)) {
-        const resolved = await resolveGoogleFormUrlRecursively(candidate, options);
-        if (resolved) return resolved;
+    // Recursively follow short/redirect URLs in parallel (e.g. lnkd.in, bit.ly, etc.).
+    const limited = candidates.slice(0, MAX_CANDIDATE_URLS);
+    const settled = await Promise.allSettled(
+        limited.map((candidate) => resolveGoogleFormUrlRecursively(candidate, options))
+    );
+    for (const outcome of settled) {
+        if (outcome.status === 'fulfilled' && outcome.value) {
+            return outcome.value;
+        }
     }
 
     return null;
