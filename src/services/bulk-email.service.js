@@ -652,8 +652,8 @@ async function getBulkEmailBatchDetails({ batchId, userId }) {
          FROM bulk_email_processor
          WHERE batch_id = ? AND user_id = ?
          ORDER BY created_at ASC
-         LIMIT ?`,
-        [batchId, userId, MAX_ROWS]
+         LIMIT ${Number(MAX_ROWS)}`,
+        [batchId, userId]
     );
 
     return {
