@@ -603,7 +603,6 @@ async function processAiParsingJob({ itemId }) {
     }
 
     if (
-        item.item_type !== 'outreach' &&
         !hasBulkEmailRecipients &&
         isJobRelated &&
         updatedItem.ai_mail?.subject &&
