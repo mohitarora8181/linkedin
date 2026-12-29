@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS linkerin_items (
     job_title TEXT NULL,
     company_name TEXT NULL,
     location TEXT NULL,
+    google_form_link TEXT NULL,
     ai_status ENUM('idle', 'queued', 'completed', 'failed') NOT NULL DEFAULT 'idle',
     ai_error TEXT NULL,
     ai_mail JSON NULL,

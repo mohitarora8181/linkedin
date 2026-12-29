@@ -23,6 +23,7 @@ const schemaStatements = [
         job_title TEXT NULL,
         company_name TEXT NULL,
         location TEXT NULL,
+        google_form_link TEXT NULL,
         ai_status ENUM('idle', 'queued', 'completed', 'failed') NOT NULL DEFAULT 'idle',
         ai_error TEXT NULL,
         ai_mail JSON NULL,
@@ -139,6 +140,7 @@ const schemaStatements = [
 
 const columnMigrations = {
     linkerin_items: {
+        google_form_link: 'TEXT NULL',
         linkedin_message_draft: 'TEXT NULL',
         mail_send_status: "ENUM('idle', 'queued', 'sent', 'failed') NOT NULL DEFAULT 'idle'",
         mail_send_error: 'TEXT NULL'
