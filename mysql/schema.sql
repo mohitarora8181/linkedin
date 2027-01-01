@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS linkerin_items (
     company_name TEXT NULL,
     location TEXT NULL,
     google_form_link TEXT NULL,
+    prefilled_google_form_link TEXT NULL,
     form_submit_status ENUM('idle', 'queued', 'submitted', 'failed') NOT NULL DEFAULT 'idle',
     form_submit_error TEXT NULL,
     form_submitted_at DATETIME(3) NULL,
@@ -59,7 +60,6 @@ CREATE TABLE IF NOT EXISTS linkerin_user_profiles (
     resume_file_name TEXT NULL,
     resume_mime_type VARCHAR(255) NULL,
     auto_email_enabled BOOLEAN NOT NULL DEFAULT FALSE,
-    auto_form_submit_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     CONSTRAINT fk_linkerin_profiles_user FOREIGN KEY (user_id)

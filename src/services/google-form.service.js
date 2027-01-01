@@ -3,7 +3,7 @@ const { HttpError } = require('../utils/http-error');
 const { parseFormAnswersJson } = require('../utils/json-parse');
 const { mapProfile } = require('../utils/database');
 const { isGoogleFormUrl, resolveGoogleFormUrlRecursively } = require('../utils/google-form-url');
-const { deriveFormResponseUrl, encodeFormSubmission, parseGoogleFormSchema } = require('../utils/google-form-parser');
+const { buildPrefilledFormUrl, encodeFormSubmission, parseGoogleFormSchema } = require('../utils/google-form-parser');
 const { getItemForUser } = require('./item.service');
 const { getPublicResumeUrl } = require('./profile.service');
 const { resolveAiConfigForUser } = require('./ai-config.service');
@@ -40,7 +40,7 @@ async function fetchFormPage(rawUrl) {
     if (response.status === 401 || response.status === 403) {
         throw new HttpError(
             422,
-            'This Google Form requires Google sign-in or restricted access and cannot be auto-submitted. Please open it manually.'
+            'This Google Form requires Google sign-in or restricted access, so a prefilled link cannot be generated automatically. Please open the form directly.'
         );
     }
 
@@ -51,7 +51,10 @@ async function fetchFormPage(rawUrl) {
     const finalUrl = response.url || targetUrl;
     const html = await response.text();
     if (/accounts\.google\.com/i.test(finalUrl) || /You need to sign in/i.test(html)) {
-        throw new HttpError(422, 'This Google Form requires Google sign-in and cannot be auto-submitted.');
+        throw new HttpError(
+            422,
+            'This Google Form requires Google sign-in, so a prefilled link cannot be generated automatically. Please open the form directly.'
+        );
     }
 
     return { html, finalUrl };
@@ -189,13 +192,9 @@ async function submitGoogleFormForItem({ itemId, userId }) {
     const { html, finalUrl } = await fetchFormPage(item.google_form_link);
     const schema = parseGoogleFormSchema(html);
 
-    if (schema.hasFileUpload && schema.fields.some((f) => f.type === 'file_upload' && f.required)) {
-        throw new HttpError(422, 'This Google Form requires a file upload and cannot be auto-submitted. Please open it manually.');
-    }
-
     const submittableFields = schema.fields.filter((f) => f.entryId && f.type !== 'file_upload');
     if (submittableFields.length === 0) {
-        throw new HttpError(422, 'No auto-fillable fields were found in this Google Form.');
+        throw new HttpError(422, 'No prefillable fields were found in this Google Form. Please open it directly.');
     }
 
     const publicResumeUrl = profile.public_resume_slug ? getPublicResumeUrl(profile.public_resume_slug) : null;
@@ -208,31 +207,23 @@ async function submitGoogleFormForItem({ itemId, userId }) {
         userEmail: profile.user_email || item.user_email
     });
 
-    const responseUrl = deriveFormResponseUrl(finalUrl);
-    const submitResponse = await fetch(responseUrl, {
-        method: 'POST',
-        headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'User-Agent': USER_AGENT
-        },
-        body: encoded.body
+    const prefilledUrl = buildPrefilledFormUrl({
+        viewUrl: finalUrl,
+        encodedBody: encoded.body
     });
-
-    if (!submitResponse.ok) {
-        throw new HttpError(502, `Google Form rejected submission (HTTP ${submitResponse.status}).`);
-    }
 
     await db.execute(
         `UPDATE linkerin_items
-         SET form_submit_status = 'submitted',
+         SET prefilled_google_form_link = ?,
+             form_submit_status = 'submitted',
              form_submit_error = NULL,
              form_submitted_at = CURRENT_TIMESTAMP(3),
              updated_at = CURRENT_TIMESTAMP(3)
          WHERE id = ? AND user_id = ?`,
-        [itemId, userId]
+        [prefilledUrl, itemId, userId]
     );
 
-    logger.info(`Successfully submitted Google Form for item ${itemId}`, { userId, responseUrl });
+    logger.info(`Successfully generated prefilled Google Form link for item ${itemId}`, { userId, hasFileUpload: schema.hasFileUpload });
     return getItemForUser({ itemId, userId });
 }
 
@@ -247,13 +238,13 @@ async function markFormSubmitFailed({ itemId, userId, errorMessage }) {
     );
 }
 
-async function queueGoogleFormSubmission({ itemId, userId, auto = false }) {
+async function queueGoogleFormSubmission({ itemId, userId }) {
     const db = getDatabase();
     const item = await getItemForUser({ itemId, userId });
     if (!item.google_form_link) {
         throw new HttpError(400, 'This item does not contain a Google Form link.');
     }
-    if (item.form_submit_status === 'submitted') {
+    if (item.prefilled_google_form_link || item.form_submit_status === 'submitted') {
         return { item, queued: false, alreadySubmitted: true };
     }
     if (item.form_submit_status === 'queued') {
@@ -261,14 +252,11 @@ async function queueGoogleFormSubmission({ itemId, userId, auto = false }) {
     }
 
     const [profileRows] = await db.execute(
-        'SELECT resume_summary, auto_form_submit_enabled FROM linkerin_user_profiles WHERE user_id = ?',
+        'SELECT resume_summary FROM linkerin_user_profiles WHERE user_id = ?',
         [userId]
     );
     if (!profileRows[0]?.resume_summary) {
-        throw new HttpError(409, 'Upload your resume before submitting Google Forms.');
-    }
-    if (auto && !profileRows[0]?.auto_form_submit_enabled) {
-        return { item, queued: false, skipped: true };
+        throw new HttpError(409, 'Upload your resume before preparing prefilled Google Forms.');
     }
 
     await db.execute(
@@ -281,44 +269,21 @@ async function queueGoogleFormSubmission({ itemId, userId, auto = false }) {
     );
 
     try {
-        await publishGoogleFormJob({ itemId, userId, auto });
+        await publishGoogleFormJob({ itemId, userId, auto: false });
     } catch (error) {
         await markFormSubmitFailed({
             itemId,
             userId,
-            errorMessage: 'Unable to queue Google Form submission. Try again later.'
+            errorMessage: 'Unable to queue prefilled Google Form generation. Try again later.'
         });
-        throw new HttpError(503, 'Unable to queue Google Form submission. Try again later.');
+        throw new HttpError(503, 'Unable to queue prefilled Google Form generation. Try again later.');
     }
 
     return { item: await getItemForUser({ itemId, userId }), queued: true };
 }
 
-async function updateAutoFormSubmitSetting({ enabled, userId }) {
-    if (typeof enabled !== 'boolean') {
-        throw new HttpError(400, 'Auto Form Submit setting must be true or false.');
-    }
-
-    if (enabled) {
-        const [profiles] = await getDatabase().execute(
-            'SELECT resume_summary FROM linkerin_user_profiles WHERE user_id = ?',
-            [userId]
-        );
-        if (!profiles[0]?.resume_summary) {
-            throw new HttpError(409, 'Upload your resume before enabling Auto Form Submit.');
-        }
-    }
-
-    await getDatabase().execute(
-        'UPDATE linkerin_user_profiles SET auto_form_submit_enabled = ?, updated_at = CURRENT_TIMESTAMP(3) WHERE user_id = ?',
-        [enabled, userId]
-    );
-    return enabled;
-}
-
 module.exports = {
     markFormSubmitFailed,
     queueGoogleFormSubmission,
-    submitGoogleFormForItem,
-    updateAutoFormSubmitSetting
+    submitGoogleFormForItem
 };

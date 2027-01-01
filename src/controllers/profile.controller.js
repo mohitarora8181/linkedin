@@ -9,7 +9,6 @@ async function getResumeProfile(req, res, next) {
             success: true,
             hasResume: Boolean(profile?.resume_summary),
             autoEmailEnabled: Boolean(profile?.auto_email_enabled),
-            autoFormSubmitEnabled: Boolean(profile?.auto_form_submit_enabled),
             gmail,
             publicResumeUrl: profile?.public_resume_slug ? getPublicResumeUrl(profile.public_resume_slug) : null,
             profile

@@ -238,7 +238,31 @@ function encodeFormSubmission({ fields, answers, emailAddress, collectsEmail }) 
     };
 }
 
+function buildPrefilledFormUrl({ viewUrl, encodedBody }) {
+    const parsed = new URL(viewUrl);
+    let path = parsed.pathname.replace(/\/+$/, '');
+    if (path.endsWith('/formResponse')) {
+        path = `${path.slice(0, -'/formResponse'.length)}/viewform`;
+    } else if (/\/edit$/i.test(path)) {
+        path = `${path.slice(0, -'/edit'.length)}/viewform`;
+    } else if (!path.endsWith('/viewform')) {
+        path = `${path}/viewform`;
+    }
+
+    const params = new URLSearchParams();
+    params.set('usp', 'pp_url');
+    if (encodedBody) {
+        const answerParams = new URLSearchParams(encodedBody);
+        for (const [key, value] of answerParams.entries()) {
+            if (key === 'emailAddress') continue;
+            params.append(key, value);
+        }
+    }
+    return `${parsed.origin}${path}?${params.toString()}`;
+}
+
 module.exports = {
+    buildPrefilledFormUrl,
     deriveFormResponseUrl,
     encodeFormSubmission,
     extractPublicLoadData,
