@@ -6,6 +6,7 @@ const { startAiWorker } = require('./workers/ai.worker');
 const { startWorker: startScrapeWorker } = require('./workers/scrape.worker');
 const { startGmailWorker } = require('./workers/gmail.worker');
 const { startBulkEmailWorker } = require('./workers/bulk-email.worker');
+const { startGoogleFormWorker } = require('./workers/google-form.worker');
 
 process.on('uncaughtException', (err) => {
     logger.error('CRITICAL: Uncaught exception in LinkerIn backend', err);
@@ -46,6 +47,14 @@ async function startBackgroundWorkers() {
         });
     } else {
         logger.info('Bulk email worker disabled (set ENABLE_BULK_EMAIL_WORKER=true to enable)');
+    }
+
+    if (env.enableFormWorker) {
+        startGoogleFormWorker().catch((error) => {
+            logger.error('Unable to start Google Form worker', error);
+        });
+    } else {
+        logger.info('Google Form worker disabled (set ENABLE_FORM_WORKER=true to enable)');
     }
 }
 

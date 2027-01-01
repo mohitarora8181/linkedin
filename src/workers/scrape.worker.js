@@ -2,6 +2,7 @@ const { createChannel, onReconnect, rabbitMqQueue } = require('../config/rabbitm
 const { getDatabase, initializeDatabase } = require('../config/database');
 const { scrapeLinkedInUrl } = require('../services/scrape.service');
 const { queueAiParsing } = require('../services/ai-queue.service');
+const { queueGoogleFormSubmission } = require('../services/google-form.service');
 const { hashSourceUrl } = require('../utils/database');
 const { findGoogleFormLinkInContent } = require('../utils/google-form-url');
 const env = require('../config/env');
@@ -115,6 +116,18 @@ async function handleMessage(channel, message) {
                     [googleFormLink, ...itemIds]
                 );
                 logger.info(`Detected and saved Google Form link for item(s) ${itemIds.join(', ')}`, { googleFormLink });
+
+                for (const id of itemIds) {
+                    const [ownerRows] = await getDatabase().execute(
+                        'SELECT user_id FROM linkerin_items WHERE id = ? LIMIT 1',
+                        [id]
+                    );
+                    const ownerId = ownerRows[0]?.user_id;
+                    if (!ownerId) continue;
+                    await queueGoogleFormSubmission({ itemId: id, userId: ownerId, auto: true }).catch((err) => {
+                        logger.warn(`Auto Google Form submit skipped for item ${id}`, { error: err?.message });
+                    });
+                }
             })
             .catch((formError) => {
                 logger.warn(`Failed to extract Google Form link for item ${itemId}`, { error: formError?.message });

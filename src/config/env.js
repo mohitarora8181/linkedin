@@ -32,6 +32,7 @@ const env = {
     rabbitMqAiQueue: process.env.RABBITMQ_AI_QUEUE || 'groq_ai_parsing',
     rabbitMqGmailQueue: process.env.RABBITMQ_GMAIL_QUEUE || 'linkerin.gmail.send',
     rabbitMqBulkEmailQueue: process.env.RABBITMQ_BULK_EMAIL_QUEUE || 'bulk_email_processor',
+    rabbitMqFormQueue: process.env.RABBITMQ_FORM_QUEUE || 'linkerin.google_form.submit',
     rabbitMqUrl: process.env.RABBITMQ_URL,
     redisUrl: process.env.REDIS_URL || '',
     mysqlHost: process.env.MYSQL_HOST,
@@ -58,7 +59,8 @@ const env = {
     enableScrapeWorker: !isServerless && process.env.ENABLE_SCRAPE_WORKER !== 'false',
     enableAiWorker: !isServerless && process.env.ENABLE_AI_WORKER !== 'false',
     enableGmailWorker: !isServerless && process.env.ENABLE_GMAIL_WORKER !== 'false',
-    enableBulkEmailWorker: !isServerless && process.env.ENABLE_BULK_EMAIL_WORKER !== 'false'
+    enableBulkEmailWorker: !isServerless && process.env.ENABLE_BULK_EMAIL_WORKER !== 'false',
+    enableFormWorker: !isServerless && process.env.ENABLE_FORM_WORKER !== 'false'
 };
 
 function validateEnv() {

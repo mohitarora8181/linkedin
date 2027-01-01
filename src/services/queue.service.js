@@ -1,4 +1,4 @@
-const { rabbitMqAiQueue, rabbitMqBulkEmailQueue, rabbitMqGmailQueue, rabbitMqQueue } = require('../config/env');
+const { rabbitMqAiQueue, rabbitMqBulkEmailQueue, rabbitMqFormQueue, rabbitMqGmailQueue, rabbitMqQueue } = require('../config/env');
 const { createChannel, rabbitMqExchange } = require('../config/rabbitmq');
 const logger = require('../utils/logger');
 
@@ -54,4 +54,8 @@ function publishBulkEmailJob(job) {
     return publishJob(rabbitMqBulkEmailQueue, job);
 }
 
-module.exports = { publishAiParsingJob, publishBulkEmailJob, publishGmailSendJob, publishScrapeJob };
+function publishGoogleFormJob(job) {
+    return publishJob(rabbitMqFormQueue, job);
+}
+
+module.exports = { publishAiParsingJob, publishBulkEmailJob, publishGmailSendJob, publishGoogleFormJob, publishScrapeJob };

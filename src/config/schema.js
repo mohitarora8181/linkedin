@@ -24,6 +24,9 @@ const schemaStatements = [
         company_name TEXT NULL,
         location TEXT NULL,
         google_form_link TEXT NULL,
+        form_submit_status ENUM('idle', 'queued', 'submitted', 'failed') NOT NULL DEFAULT 'idle',
+        form_submit_error TEXT NULL,
+        form_submitted_at DATETIME(3) NULL,
         ai_status ENUM('idle', 'queued', 'completed', 'failed') NOT NULL DEFAULT 'idle',
         ai_error TEXT NULL,
         ai_mail JSON NULL,
@@ -51,6 +54,7 @@ const schemaStatements = [
         resume_file_name TEXT NULL,
         resume_mime_type VARCHAR(255) NULL,
         auto_email_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+        auto_form_submit_enabled BOOLEAN NOT NULL DEFAULT FALSE,
         created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
         updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
         CONSTRAINT fk_linkerin_profiles_user FOREIGN KEY (user_id) REFERENCES linkerin_users(id) ON DELETE CASCADE,
@@ -141,12 +145,16 @@ const schemaStatements = [
 const columnMigrations = {
     linkerin_items: {
         google_form_link: 'TEXT NULL',
+        form_submit_status: "ENUM('idle', 'queued', 'submitted', 'failed') NOT NULL DEFAULT 'idle'",
+        form_submit_error: 'TEXT NULL',
+        form_submitted_at: 'DATETIME(3) NULL',
         linkedin_message_draft: 'TEXT NULL',
         mail_send_status: "ENUM('idle', 'queued', 'sent', 'failed') NOT NULL DEFAULT 'idle'",
         mail_send_error: 'TEXT NULL'
     },
     linkerin_user_profiles: {
         auto_email_enabled: 'BOOLEAN NOT NULL DEFAULT FALSE',
+        auto_form_submit_enabled: 'BOOLEAN NOT NULL DEFAULT FALSE',
         public_resume_slug: 'CHAR(36) NULL'
     },
     bulk_email_processor: {
