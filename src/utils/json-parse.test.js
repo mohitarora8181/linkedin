@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseJsonFromText } = require('./json-parse');
+const { parseFormAnswersJson, parseJsonFromText } = require('./json-parse');
 
 test('parses clean JSON directly', () => {
     const parsed = parseJsonFromText('{"is_job_related":true,"subject":"Role","message":"Hello"}');
@@ -42,4 +42,17 @@ test('rejects unrelated {email, source} candidate fragments copied from reasonin
 
 test('throws a clear error when no valid JSON object exists', () => {
     assert.throws(() => parseJsonFromText('No JSON here at all'), /non-JSON/i);
+});
+
+test('parses Google Form answers JSON wrapped in answers or direct entry IDs', () => {
+    const wrapped = parseFormAnswersJson('<think>ok</think>```json\n{"answers":{"entry.111111":"Mohit Arora","entry.222222":"Remote"}}\n```');
+    assert.deepEqual(wrapped, {
+        answers: {
+            'entry.111111': 'Mohit Arora',
+            'entry.222222': 'Remote'
+        }
+    });
+
+    const direct = parseFormAnswersJson('{"entry.111111":"Mohit Arora"}');
+    assert.deepEqual(direct, { 'entry.111111': 'Mohit Arora' });
 });

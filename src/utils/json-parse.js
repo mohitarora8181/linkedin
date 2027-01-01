@@ -134,7 +134,55 @@ function parseJsonFromText(text) {
     throw new Error('AI provider returned non-JSON mail content.');
 }
 
+function parseFormAnswersJson(text) {
+    const withoutThinking = String(text || '')
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .trim();
+
+    const cleaned = withoutThinking
+        .replace(/^```json\s*/i, '')
+        .replace(/^```\s*/i, '')
+        .replace(/```$/i, '')
+        .trim();
+
+    const isAnswersObject = (obj) => {
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+        if (obj.answers && typeof obj.answers === 'object' && !Array.isArray(obj.answers)) return true;
+        return Object.keys(obj).some((key) => /^entry\.\d+$/.test(key));
+    };
+
+    try {
+        const direct = JSON.parse(cleaned);
+        if (isAnswersObject(direct)) return direct;
+    } catch {
+        // Fall through to block extraction.
+    }
+
+    const fencedMatches = [...withoutThinking.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+    for (let i = fencedMatches.length - 1; i >= 0; i -= 1) {
+        try {
+            const parsed = JSON.parse(fencedMatches[i][1].trim());
+            if (isAnswersObject(parsed)) return parsed;
+        } catch {
+            // Try balanced extraction next.
+        }
+    }
+
+    const candidates = extractBalancedJsonObjects(withoutThinking);
+    for (let i = candidates.length - 1; i >= 0; i -= 1) {
+        try {
+            const parsed = JSON.parse(candidates[i]);
+            if (isAnswersObject(parsed)) return parsed;
+        } catch {
+            // Ignore invalid brace blocks.
+        }
+    }
+
+    throw new Error('AI provider returned non-JSON form answers.');
+}
+
 module.exports = {
     extractBalancedJsonObjects,
+    parseFormAnswersJson,
     parseJsonFromText
 };

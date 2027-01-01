@@ -1,6 +1,6 @@
 const { getDatabase } = require('../config/database');
 const { HttpError } = require('../utils/http-error');
-const { parseJsonFromText } = require('../utils/json-parse');
+const { parseFormAnswersJson } = require('../utils/json-parse');
 const { mapProfile } = require('../utils/database');
 const { isGoogleFormUrl, resolveGoogleFormUrlRecursively } = require('../utils/google-form-url');
 const { deriveFormResponseUrl, encodeFormSubmission, parseGoogleFormSchema } = require('../utils/google-form-parser');
@@ -51,39 +51,38 @@ function buildFormFillPrompt({ schema, resumeSummary, publicResumeUrl, userEmail
         .filter((field) => field.entryId && field.type !== 'file_upload')
         .map((field) => ({
             entryId: field.entryId,
-            question: field.title,
-            description: field.description || undefined,
+            q: field.title,
             type: field.type,
             required: field.required,
+            ...(field.description ? { hint: field.description } : {}),
             ...(field.options.length > 0 ? { options: field.options } : {})
         }));
 
-    return `You are filling out a job application Google Form strictly using the candidate's verified resume profile.
-Never invent credentials, employers, years of experience, or personal details not supported by the resume.
+    return `Fill this Google Form using ONLY the candidate resume data. Do not invent facts.
 
 Candidate email: ${userEmail || 'unavailable'}
 Public resume URL: ${publicResumeUrl || 'unavailable'}
-Candidate resume summary JSON:
-${JSON.stringify(resumeSummary, null, 2).slice(0, 7500)}
+Resume: ${JSON.stringify(resumeSummary).slice(0, 6000)}
 
-Google Form title: ${schema.title}
-Google Form description: ${schema.description || 'none'}
-Form questions:
-${JSON.stringify(questions, null, 2).slice(0, 9000)}
+Form title: ${schema.title}
+Questions: ${JSON.stringify(questions).slice(0, 8000)}
+
+Return JSON only:
+{"answers":{"entry.ID":"answer"}}
 
 Rules:
-- Return ONLY a strict JSON object mapping each entryId to its answer: {"answers": {"entry.12345": "value"}}.
-- For "radio", "dropdown", and "linear_scale" questions, pick the EXACT string from "options".
-- For "checkbox" questions, return a JSON array of exact strings from "options".
-- For resume/CV/portfolio URL questions, supply the exact Public resume URL if available.
-- For email questions, use the candidate's email from resume contact or Candidate email.
-- For "date" questions, use YYYY-MM-DD format when known.
-- If a non-required question has no supported answer, omit it or use "".
-- Do not include markdown fences or commentary outside the JSON object.${missingRequired.length ? `\n\nCORRECTION REQUIRED: Your previous answer missed or provided invalid options for required field(s): ${missingRequired.join(', ')}. Please provide valid answers for all required questions.` : ''}`;
+- Use exact option strings for radio/dropdown/linear_scale.
+- Use an array of exact option strings for checkbox.
+- Use the Public resume URL for resume/CV/portfolio link fields.
+- Use YYYY-MM-DD for dates.
+- Leave optional unknown fields empty ("").
+- No markdown or extra text.${missingRequired.length ? `\nFix missing/invalid required fields: ${missingRequired.join(', ')}` : ''}`;
 }
 
 async function generateAnswersForForm({ schema, resumeSummary, publicResumeUrl, userId, itemId, userEmail }) {
     const aiConfig = await resolveAiConfigForUser({ userId });
+    const userParams = aiConfig.generationParams || {};
+    const defaultMaxTokens = aiConfig.provider === 'openrouter' ? 4096 : 2400;
     const maxAttempts = 2;
     let missingRequired = [];
     let lastEncoded = null;
@@ -102,9 +101,13 @@ async function generateAnswersForForm({ schema, resumeSummary, publicResumeUrl, 
             completion = await generateAiCompletionWithUsage({
                 config: aiConfig,
                 prompt,
-                maxTokens: aiConfig.provider === 'openrouter' ? 2400 : 1200,
-                temperature: 0.1,
-                responseFormat: 'auto'
+                maxTokens: userParams.maxTokens ?? defaultMaxTokens,
+                temperature: userParams.temperature ?? 0.1,
+                topP: userParams.topP,
+                topK: userParams.topK,
+                reasoningEffort: userParams.reasoningEffort ?? 'low',
+                reasoningFormat: 'hidden',
+                responseFormat: userParams.responseFormat ?? 'auto'
             });
             if (aiConfig.source === 'platform' && aiConfig.keyFingerprint) {
                 await recordGroqKeyOutcome({ keyFingerprint: aiConfig.keyFingerprint, success: true });
@@ -132,7 +135,7 @@ async function generateAnswersForForm({ schema, resumeSummary, publicResumeUrl, 
             usage: completion.usage
         });
 
-        const parsed = parseJsonFromText(completion.text);
+        const parsed = parseFormAnswersJson(completion.text);
         const answers = parsed?.answers && typeof parsed.answers === 'object' ? parsed.answers : parsed;
         const emailAddress = resumeSummary?.contact?.email || userEmail || '';
 
