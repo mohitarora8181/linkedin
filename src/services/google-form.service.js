@@ -24,6 +24,10 @@ async function fetchFormPage(rawUrl) {
         targetUrl = resolved;
     }
 
+    if (/\/forms\/d\/[^/]+\/edit/i.test(targetUrl)) {
+        targetUrl = targetUrl.replace(/\/edit(\?.*)?$/i, '/viewform$1');
+    }
+
     const response = await fetch(targetUrl, {
         method: 'GET',
         redirect: 'follow',
@@ -32,6 +36,13 @@ async function fetchFormPage(rawUrl) {
             Accept: 'text/html,application/xhtml+xml,*/*;q=0.8'
         }
     });
+
+    if (response.status === 401 || response.status === 403) {
+        throw new HttpError(
+            422,
+            'This Google Form requires Google sign-in or restricted access and cannot be auto-submitted. Please open it manually.'
+        );
+    }
 
     if (!response.ok) {
         throw new HttpError(502, `Unable to fetch Google Form (HTTP ${response.status}).`);
